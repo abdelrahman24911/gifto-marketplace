@@ -741,29 +741,57 @@ set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
 do $$
 declare n int;
 begin
-  -- Owner invites the outsider as staff, promotes them, then removes them.
-  insert into public.vendor_members (vendor_id, profile_id, role)
-  values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'TEST 17 FAILED: owner inserted % members', n; end if;
+  -- Direct membership inserts are invite-only; the owner may still re-role.
+  begin
+    insert into public.vendor_members (vendor_id, profile_id, role)
+    values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
+    raise exception 'TEST 17 FAILED: owner inserted a member directly';
+  exception when insufficient_privilege then
+    null;
+  end;
 
   update public.vendor_members set role = 'manager'
    where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
-     and profile_id = '44000000-0000-0000-0000-000000000004';
+     and profile_id = '33000000-0000-0000-0000-000000000003';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST 17 FAILED: owner changed % roles', n; end if;
   if (select role from public.vendor_members
        where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
-         and profile_id = '44000000-0000-0000-0000-000000000004') <> 'manager' then
+         and profile_id = '33000000-0000-0000-0000-000000000003') <> 'manager' then
     raise exception 'TEST 17 FAILED: role change did not persist';
   end if;
 
+  update public.vendor_members set role = 'staff'
+   where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
+     and profile_id = '33000000-0000-0000-0000-000000000003';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 17 FAILED: owner restored % roles', n; end if;
+  raise notice 'TEST 17 PASSED: owner re-roles a member; direct insert denied';
+end $$;
+
+-- Platform admin seeds a disposable member so the owner can remove it.
+set request.jwt.claim.sub = '11000000-0000-0000-0000-000000000001';
+set request.jwt.claims = '{"sub":"11000000-0000-0000-0000-000000000001"}';
+do $$
+declare n int;
+begin
+  insert into public.vendor_members (vendor_id, profile_id, role)
+  values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 17 FAILED: admin inserted % members', n; end if;
+end $$;
+
+set request.jwt.claim.sub = '22000000-0000-0000-0000-000000000002';
+set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
+do $$
+declare n int;
+begin
   delete from public.vendor_members
    where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
      and profile_id = '44000000-0000-0000-0000-000000000004';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST 17 FAILED: owner removed % members', n; end if;
-  raise notice 'TEST 17 PASSED: owner invites, re-roles and removes members';
+  raise notice 'TEST 17 PASSED: owner removes a member';
 end $$;
 
 -- Staff cannot manage the roster at all.

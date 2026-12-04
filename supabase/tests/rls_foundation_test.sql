@@ -283,7 +283,8 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- TEST J3: an active owner may edit the profile and manage the roster
+-- TEST J3: an active owner may edit the profile; direct roster inserts are
+-- invite-only (migration 74).
 -- ---------------------------------------------------------------------------
 set role authenticated;
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
@@ -296,12 +297,19 @@ begin
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST J3 FAILED: updated % rows', n; end if;
 
-  insert into public.vendor_members (vendor_id, profile_id, role)
-  values ('aaaaaaaa-0000-0000-0000-000000000001',
-          '44444444-4444-4444-4444-444444444444', 'staff');
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'TEST J3 FAILED: inserted % members', n; end if;
-  raise notice 'TEST J3 PASSED: active owner edits profile and manages roster';
+  begin
+    insert into public.vendor_members (vendor_id, profile_id, role)
+    values ('aaaaaaaa-0000-0000-0000-000000000001',
+            '44444444-4444-4444-4444-444444444444', 'staff');
+    raise exception 'TEST J3 FAILED: owner inserted a member directly';
+  exception when insufficient_privilege then
+    null;
+  end;
+  select count(*) into n from public.vendor_members
+    where vendor_id = 'aaaaaaaa-0000-0000-0000-000000000001'
+      and profile_id = '44444444-4444-4444-4444-444444444444';
+  if n <> 0 then raise exception 'TEST J3 FAILED: membership count=%', n; end if;
+  raise notice 'TEST J3 PASSED: active owner edits profile; direct roster insert denied';
 end $$;
 
 -- ---------------------------------------------------------------------------
