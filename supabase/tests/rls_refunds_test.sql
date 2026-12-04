@@ -1328,6 +1328,43 @@ begin
   raise notice 'TEST 12g PASSED: consumed clawback is never re-applied';
 end $$;
 
+-- (g2) Completing a physical return after payout: the approved refund has
+-- already recorded a clawback, so the delivered -> returned status move must
+-- succeed and leave the paid commission entry earned (the clawback is the
+-- recovery record). Migration 75 is what relaxes this; migration 25 raised for
+-- every unreleased settlement line, including paid ones.
+do $$
+begin
+  perform public.set_order_vendor_status(
+    '72200000-0000-0000-0000-000000000008',
+    'returned',
+    'delivered',
+    'customer_request',
+    'Paid return received after clawback',
+    null,
+    null
+  );
+
+  if not exists (
+    select 1 from public.order_vendors
+     where id = '72200000-0000-0000-0000-000000000008'
+       and status = 'returned'
+  ) then
+    raise exception 'TEST 12g2 FAILED: paid-return status did not reach returned';
+  end if;
+
+  if not exists (
+    select 1 from public.commission_entries
+     where id = '82200000-0000-0000-0000-000000000008'
+       and status = 'earned'
+       and reversed_at is null
+  ) then
+    raise exception 'TEST 12g2 FAILED: paid commission entry was reversed';
+  end if;
+
+  raise notice 'TEST 12g2 PASSED: paid return completes without reversing the paid entry';
+end $$;
+
 -- (h) The open-settlement raise still holds (N-01 changes the PAID path
 -- only): approve against an open batch raises, then succeeds after void.
 reset role;
