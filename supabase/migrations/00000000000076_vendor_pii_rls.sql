@@ -99,6 +99,11 @@ revoke all on function
   public.vendor_mask_phone(text),
   public.vendor_mask_email(text)
 from public;
+grant execute on function
+  public.vendor_mask_name(text),
+  public.vendor_mask_phone(text),
+  public.vendor_mask_email(text)
+to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Manager-only direct order reads
