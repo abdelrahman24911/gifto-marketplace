@@ -12,6 +12,7 @@ import {
   parseBuyNowProductRequest,
   type BuyNowCheckout,
 } from "@/lib/buy-now";
+import { canPrefillAccountContact } from "@/lib/checkout-contact";
 import { isVendorBlockedFromOrders } from "@/lib/demo-containment";
 
 import { CheckoutForm, type CheckoutDefaults } from "./checkout-form";
@@ -109,7 +110,8 @@ export default async function CheckoutPage({
   // Shares the header's request-scoped session lookup instead of opening a
   // second one. This only pre-fills the form; the Server Action re-verifies the
   // session with the Auth server before placing an order.
-  const { supabase, user } = await getRequestContext();
+  const { supabase, user, memberships, isPlatformAdmin } =
+    await getRequestContext();
 
   let buyNow: BuyNowCheckout | null = null;
   let buyNowError: string | null = null;
@@ -207,7 +209,13 @@ export default async function CheckoutPage({
     deliveryTimeNote: "",
   };
 
-  if (user) {
+  if (
+    user &&
+    canPrefillAccountContact({
+      isPlatformAdmin,
+      membershipCount: memberships.length,
+    })
+  ) {
     const { data: profile } = await supabase
       .from("profiles")
       .select("full_name, phone")
