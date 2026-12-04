@@ -4,7 +4,6 @@ import { redirect } from "next/navigation";
 import { Pagination } from "@/components/pagination";
 import { RefreshButton } from "@/components/dashboard/refresh-button";
 import { BUSINESS_TIME_ZONE } from "@/lib/business-time";
-import { maskName, maskPhone } from "@/lib/mask-contact";
 import { formatEgp } from "@/lib/money";
 import {
   DEFAULT_PAGE_SIZE,
@@ -20,6 +19,10 @@ import {
   isRefundCaseStatus,
 } from "@/lib/refunds";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  searchVendorOrderIds,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -120,25 +123,23 @@ export default async function VendorRefundsPage({
   let searchFailed = false;
 
   if (searchTerm) {
-    const { data: matches, error: matchError } = await supabase
-      .from("orders")
-      .select("id")
-      .or(
-        `public_reference.ilike.%${searchTerm}%,recipient_name.ilike.%${searchTerm}%,contact_phone.ilike.%${searchTerm}%`,
-      )
-      .limit(100);
+    const { ids, error: matchError } = await searchVendorOrderIds(
+      supabase,
+      vendorId,
+      searchTerm,
+    );
 
     if (matchError) {
       searchFailed = true;
     } else {
-      matchingOrderIds = (matches ?? []).map((order) => order.id);
+      matchingOrderIds = ids;
     }
   }
 
   let listQuery = supabase
     .from("refund_cases")
     .select(
-      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, acknowledged_at, restocked_at, escalation_count, order:orders(public_reference, recipient_name, contact_phone), order_vendor:order_vendors(status, subtotal_minor)",
+      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, acknowledged_at, restocked_at, escalation_count, order_vendor:order_vendors(status, subtotal_minor)",
       { count: "exact" },
     )
     .eq("vendor_id", vendorId);
@@ -168,7 +169,16 @@ export default async function VendorRefundsPage({
     redirect(refundsHref(vendorId, filter, currentPage, search));
   }
 
-  const cases = (listResult.data ?? []) as unknown as VendorRefundRow[];
+  const rows = listResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    rows.map((row) => row.order_id),
+  );
+  const cases = rows.map((row) => ({
+    ...row,
+    order: orderSummaries.data.get(row.order_id) ?? null,
+  })) as unknown as VendorRefundRow[];
+  const loadFailed = Boolean(listResult.error || orderSummaries.error);
   const pageCount = Math.max(1, Math.ceil(total / DEFAULT_PAGE_SIZE));
 
   return (
@@ -244,7 +254,7 @@ export default async function VendorRefundsPage({
           </div>
         ) : null}
 
-        {listResult.error ? (
+        {loadFailed ? (
           <div className="mt-6">
             <VendorNotice tone="danger" role="alert">
               Refund cases could not be loaded.
@@ -334,11 +344,9 @@ export default async function VendorRefundsPage({
                           </span>
                         </div>
                         <p className="mt-1 text-sm text-ink-soft">
-                          {refundCase.order?.recipient_name
-                            ? maskName(refundCase.order.recipient_name)
-                            : null}
+                          {refundCase.order?.recipient_name ?? null}
                           {refundCase.order?.contact_phone
-                            ? ` · ${maskPhone(refundCase.order.contact_phone)}`
+                            ? ` · ${refundCase.order.contact_phone}`
                             : null}
                           {` · shop subtotal ${formatEgp(subtotal)}`}
                         </p>

@@ -15,11 +15,7 @@ import {
   isOrderStatusReasonCode,
 } from "@/lib/order-status-reasons";
 import { requireVendorRole } from "@/lib/vendor";
-import {
-  vendorContactEmail,
-  vendorContactName,
-  vendorContactPhone,
-} from "@/lib/vendor-pii";
+import { loadVendorOrderDetails } from "@/lib/vendor-order-details";
 
 import { VendorNotice, VendorPageHeader } from "../../ui";
 import { SuborderActions } from "../suborder-actions";
@@ -43,14 +39,13 @@ export default async function VendorOrderDetailPage({
 }) {
   const { id } = await params;
   const { vendor } = await searchParams;
-  const { supabase, access, canManage, canViewCustomerPii } =
-    await requireVendorRole(vendor);
+  const { supabase, access, canManage } = await requireVendorRole(vendor);
 
   const [suborderResult, eventsResult, refundResult] = await Promise.all([
     supabase
       .from("order_vendors")
       .select(
-        "id, status, subtotal_minor, delivery_fee_minor, commission_rate, confirmed_at, shipped_at, delivered_at, cancelled_at, courier_name, tracking_ref, handed_over_at, created_at, order:orders(id, public_reference, recipient_name, contact_phone, contact_email, address_line, city, governorate, notes, gift_wrap, gift_message, preferred_delivery_date, delivery_time_note, created_at), order_items(id, product_id, product_name, product_slug, quantity, unit_price_minor, line_total_minor), commission_entries(amount_minor, status, commission_clawbacks(amount_minor, status))",
+        "id, order_id, status, subtotal_minor, delivery_fee_minor, commission_rate, confirmed_at, shipped_at, delivered_at, cancelled_at, courier_name, tracking_ref, handed_over_at, created_at, order_items(id, product_id, product_name, product_slug, quantity, unit_price_minor, line_total_minor), commission_entries(amount_minor, status, commission_clawbacks(amount_minor, status))",
       )
       .eq("id", id)
       .eq("vendor_id", access.vendorId)
@@ -97,7 +92,11 @@ export default async function VendorOrderDetailPage({
   const suborder = suborderResult.data;
   if (!suborder) notFound();
 
-  const order = suborder.order;
+  const orderDetails = await loadVendorOrderDetails(
+    supabase,
+    suborder.order_id,
+  );
+  const order = orderDetails.data;
   const status: OrderStatus = isOrderStatus(suborder.status)
     ? suborder.status
     : "placed";
@@ -113,18 +112,9 @@ export default async function VendorOrderDetailPage({
     clawbacks: commission?.commission_clawbacks ?? [],
   });
   const reference = order?.public_reference ?? `#${suborder.id.slice(0, 8)}`;
-  const customerName = vendorContactName(
-    order?.recipient_name,
-    canViewCustomerPii,
-  );
-  const customerPhone = vendorContactPhone(
-    order?.contact_phone,
-    canViewCustomerPii,
-  );
-  const customerEmail = vendorContactEmail(
-    order?.contact_email,
-    canViewCustomerPii,
-  );
+  const customerName = order?.recipient_name ?? "Customer";
+  const customerPhone = order?.contact_phone ?? null;
+  const customerEmail = order?.contact_email ?? null;
 
   return (
     <div className="w-full">

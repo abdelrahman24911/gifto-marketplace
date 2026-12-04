@@ -9,10 +9,7 @@ import {
   REFUND_RETURN_PATH_LABELS,
 } from "@/lib/refunds";
 import { requireVendorRole } from "@/lib/vendor";
-import {
-  vendorContactName,
-  vendorContactPhone,
-} from "@/lib/vendor-pii";
+import { loadVendorOrderDetails } from "@/lib/vendor-order-details";
 
 import { VendorNotice, VendorPageHeader } from "../../ui";
 import { AcknowledgeRefundForm } from "../acknowledge-refund-form";
@@ -79,24 +76,22 @@ export default async function VendorRefundDetailPage({
   const { data, error } = await supabase
     .from("refund_cases")
     .select(
-      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, receipt_note, inspection_condition, return_courier_paid_by, inspection_condition_previous, acknowledged_at, restocked_at, escalation_count, escalated_at, escalation_note, order:orders(public_reference, recipient_name, contact_phone), order_vendor:order_vendors(status, subtotal_minor)",
+      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, receipt_note, inspection_condition, return_courier_paid_by, inspection_condition_previous, acknowledged_at, restocked_at, escalation_count, escalated_at, escalation_note, order_vendor:order_vendors(status, subtotal_minor)",
     )
     .eq("id", id)
     .eq("vendor_id", vendorId)
     .maybeSingle();
 
   if (error || !data) notFound();
-  const refundCase = data as unknown as VendorRefundDetail;
+  const orderDetails = await loadVendorOrderDetails(supabase, data.order_id);
+  const refundCase = {
+    ...data,
+    order: orderDetails.data,
+  } as unknown as VendorRefundDetail;
   const reference =
     refundCase.order?.public_reference ?? `#${refundCase.order_id.slice(0, 8)}`;
-  const customerName = vendorContactName(
-    refundCase.order?.recipient_name,
-    canViewCustomerPii,
-  );
-  const customerPhone = vendorContactPhone(
-    refundCase.order?.contact_phone,
-    canViewCustomerPii,
-  );
+  const customerName = refundCase.order?.recipient_name ?? "Customer";
+  const customerPhone = refundCase.order?.contact_phone ?? null;
   const createdAt = new Date(refundCase.created_at).toLocaleString("en-GB", {
     day: "numeric",
     month: "short",

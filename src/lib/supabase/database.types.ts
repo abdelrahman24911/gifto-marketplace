@@ -2188,8 +2188,49 @@ export type Database = {
         };
         Relationships: [];
       };
+      vendor_order_summaries: {
+        Row: {
+          id: string;
+          public_reference: string | null;
+          recipient_name: string;
+          contact_phone: string;
+          address_line: string;
+          city: string;
+          governorate: string;
+          notes: string | null;
+          gift_wrap: boolean;
+          gift_message: string | null;
+          preferred_delivery_date: string | null;
+          delivery_time_note: string | null;
+          created_at: string;
+        };
+        Relationships: [];
+      };
+      vendor_order_details: {
+        Row: {
+          id: string;
+          public_reference: string | null;
+          recipient_name: string;
+          contact_phone: string;
+          contact_email: string | null;
+          address_line: string;
+          city: string;
+          governorate: string;
+          notes: string | null;
+          gift_wrap: boolean;
+          gift_message: string | null;
+          preferred_delivery_date: string | null;
+          delivery_time_note: string | null;
+          created_at: string;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
+      search_vendor_orders: {
+        Args: { p_vendor_id: string; p_term: string };
+        Returns: string[];
+      };
       vendor_working_hours_valid: {
         Args: { p_hours: Json };
         Returns: boolean;

@@ -19,6 +19,7 @@ import {
   parsePage,
 } from "@/lib/pagination";
 import { requireVendorRole } from "@/lib/vendor";
+import { loadVendorOrderSummaries } from "@/lib/vendor-order-details";
 
 import { VendorEmpty, VendorPageHeader } from "../ui";
 
@@ -78,7 +79,7 @@ export default async function VendorLogisticsPage({
   let listQuery = supabase
     .from("order_vendors")
     .select(
-      "id, order_id, status, courier_name, tracking_ref, shipped_at, handed_over_at, delivered_at, order:orders(public_reference)",
+      "id, order_id, status, courier_name, tracking_ref, shipped_at, handed_over_at, delivered_at",
       { count: "exact" },
     )
     .eq("vendor_id", access.vendorId)
@@ -112,6 +113,10 @@ export default async function VendorLogisticsPage({
   }
 
   const rows = listResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    rows.map((row) => row.order_id),
+  );
 
   return (
     <div className="w-full">
@@ -166,7 +171,7 @@ export default async function VendorLogisticsPage({
           ) : null}
         </form>
 
-        {listResult.error ? (
+        {listResult.error || orderSummaries.error ? (
           <div className="mt-6">
             <p className="rounded-xl border border-danger/25 bg-danger-soft px-4 py-3 text-sm text-ink">
               The logistics list could not be loaded.
@@ -203,9 +208,9 @@ export default async function VendorLogisticsPage({
               </thead>
               <tbody>
                 {rows.map((row) => {
-                  const orderRef = Array.isArray(row.order)
-                    ? row.order[0]?.public_reference
-                    : row.order?.public_reference;
+                  const orderRef = orderSummaries.data.get(
+                    row.order_id,
+                  )?.public_reference;
                   return (
                     <tr key={row.id} className="border-b border-line last:border-0">
                       <td className="px-4 py-3">

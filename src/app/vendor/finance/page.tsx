@@ -31,6 +31,10 @@ import {
   parsePage,
 } from "@/lib/pagination";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  type VendorOrderSummary,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -55,9 +59,7 @@ type VendorClawbackRow = CommissionClawbackRecord & {
 
 type VendorClawbackCaseRow = {
   id: string;
-  order_vendor:
-    | { order: { public_reference: string | null } | { public_reference: string | null }[] | null }
-    | null;
+  order_vendor: { order_id: string } | null;
 };
 
 const ENTRY_COLUMNS =
@@ -79,10 +81,7 @@ const FINANCE_RANGES: ReadonlyArray<{
 
 type FinanceOrderVendor = {
   id: string;
-  order:
-    | { public_reference: string | null }
-    | { public_reference: string | null }[]
-    | null;
+  order_id: string;
   order_items: { product_name: string; quantity: number }[] | null;
 };
 
@@ -104,10 +103,11 @@ function formatRate(rate: number) {
   return `${Number.isInteger(percent) ? percent : percent.toFixed(2)}%`;
 }
 
-function orderReference(row: FinanceOrderVendor | undefined) {
-  if (!row?.order) return "Order";
-  const order = Array.isArray(row.order) ? row.order[0] : row.order;
-  return order?.public_reference ?? "Order";
+function orderReference(
+  orderId: string | undefined,
+  summaries: Map<string, VendorOrderSummary>,
+) {
+  return summaries.get(orderId ?? "")?.public_reference ?? "Order";
 }
 
 function financeHref(
@@ -159,7 +159,7 @@ export default async function VendorFinancePage({
   let ledgerQuery = supabase
     .from("commission_entries")
     .select(
-      `${ENTRY_COLUMNS}, order_vendor:order_vendors(id, order:orders(public_reference), order_items(product_name, quantity))`,
+      `${ENTRY_COLUMNS}, order_vendor:order_vendors(id, order_id, order_items(product_name, quantity))`,
       { count: "exact" },
     )
     .eq("vendor_id", access.vendorId);
@@ -225,7 +225,7 @@ export default async function VendorFinancePage({
   const { data: clawbackCaseData } = clawbackCaseIds.length
     ? await supabase
         .from("refund_cases")
-        .select("id, order_vendor:order_vendors(order:orders(public_reference))")
+        .select("id, order_vendor:order_vendors(order_id)")
         .in("id", clawbackCaseIds)
     : { data: [] };
   const clawbackCases = new Map(
@@ -233,6 +233,17 @@ export default async function VendorFinancePage({
       (refundCase) => [refundCase.id, refundCase],
     ),
   );
+  const orderSummaries = await loadVendorOrderSummaries(supabase, [
+    ...ledgerRows.flatMap((entry) => {
+      const suborder = Array.isArray(entry.order_vendor)
+        ? entry.order_vendor[0]
+        : entry.order_vendor;
+      return suborder?.order_id ? [suborder.order_id] : [];
+    }),
+    ...Array.from(clawbackCases.values()).map(
+      (refundCase) => refundCase.order_vendor?.order_id,
+    ),
+  ]);
   const outstandingClawbackMinor = clawbacks
     .filter((clawback) => clawback.status === "outstanding")
     .reduce(
@@ -690,11 +701,10 @@ export default async function VendorFinancePage({
               <ul className="mt-3 flex flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-paper-soft">
                 {clawbacks.map((clawback) => {
                   const refundCase = clawbackCases.get(clawback.refund_case_id);
-                  const order = refundCase?.order_vendor?.order;
-                  const orderReference = order
-                    ? (Array.isArray(order) ? order[0] : order)
-                        ?.public_reference ?? "Order reference unavailable"
-                    : "Order reference unavailable";
+                  const reference = orderReference(
+                    refundCase?.order_vendor?.order_id,
+                    orderSummaries.data,
+                  );
                   const appliedMinor = clawback.clawback_applications.reduce(
                     (sum, application) => sum + application.amount_minor,
                     0,
@@ -704,7 +714,7 @@ export default async function VendorFinancePage({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-ink">
-                            {orderReference}
+                            {reference}
                           </p>
                           <p className="mt-1 text-xs text-ink-mute">
                             {clawback.status === "outstanding"
@@ -782,7 +792,7 @@ export default async function VendorFinancePage({
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-                          {orderReference(suborder)}
+                          {orderReference(suborder?.order_id, orderSummaries.data)}
                           <span
                             className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${FINANCE_ENTRY_STATE_STYLES[state]}`}
                           >

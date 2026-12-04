@@ -7,6 +7,7 @@ import {
   getEntryFinanceState,
 } from "@/lib/finance";
 import { requireVendorRole } from "@/lib/vendor";
+import { loadVendorOrderSummaries } from "@/lib/vendor-order-details";
 
 import type {
   CommissionEntryRecord,
@@ -30,10 +31,7 @@ function isFinanceRange(value: string | null): value is FinanceRange {
 }
 
 type LedgerExportRow = CommissionEntryRecord & {
-  order_vendor:
-    | { order: { public_reference: string | null } | null }
-    | { order: { public_reference: string | null } | null }[]
-    | null;
+  order_vendor: { order_id: string } | { order_id: string }[] | null;
 };
 
 /**
@@ -64,7 +62,7 @@ export async function GET(request: Request) {
       let query = supabase
         .from("commission_entries")
         .select(
-          `${ENTRY_COLUMNS}, order_vendor:order_vendors(order:orders(public_reference))`,
+          `${ENTRY_COLUMNS}, order_vendor:order_vendors(order_id)`,
         )
         .eq("vendor_id", access.vendorId)
         .order("earned_at", { ascending: false })
@@ -106,12 +104,29 @@ export async function GET(request: Request) {
   }
 
   const lookup = buildSettlementLineLookup(settlementsResult.rows);
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    entriesResult.rows.map((entry) => {
+      const suborder = Array.isArray(entry.order_vendor)
+        ? entry.order_vendor[0]
+        : entry.order_vendor;
+      return suborder?.order_id;
+    }),
+  );
+  if (orderSummaries.error) {
+    return new Response("Finance data could not be read. Try again.", {
+      status: 503,
+      headers: { "content-type": "text/plain; charset=utf-8" },
+    });
+  }
+
   const rows = entriesResult.rows.map((entry) => {
     const state = getEntryFinanceState(entry, lookup);
     const suborder = Array.isArray(entry.order_vendor)
       ? entry.order_vendor[0]
       : entry.order_vendor;
-    const reference = suborder?.order?.public_reference ?? "";
+    const reference =
+      orderSummaries.data.get(suborder?.order_id ?? "")?.public_reference ?? "";
     return [
       reference,
       new Date(entry.earned_at).toISOString().slice(0, 10),

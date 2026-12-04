@@ -7,7 +7,6 @@ import {
   BUSINESS_TIME_ZONE,
   startOfBusinessDayOffset,
 } from "@/lib/business-time";
-import { maskName, maskPhone } from "@/lib/mask-contact";
 import { formatEgp } from "@/lib/money";
 import {
   ORDER_STATUS_LABELS,
@@ -22,6 +21,10 @@ import {
   parsePage,
 } from "@/lib/pagination";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  searchVendorOrderIds,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -124,25 +127,23 @@ export default async function VendorOrdersPage({
   let searchFailed = false;
 
   if (searchTerm) {
-    const { data: matches, error: matchError } = await supabase
-      .from("orders")
-      .select("id")
-      .or(
-        `public_reference.ilike.%${searchTerm}%,recipient_name.ilike.%${searchTerm}%,contact_phone.ilike.%${searchTerm}%`,
-      )
-      .limit(100);
+    const { ids, error: matchError } = await searchVendorOrderIds(
+      supabase,
+      access.vendorId,
+      searchTerm,
+    );
 
     if (matchError) {
       searchFailed = true;
     } else {
-      matchingOrderIds = (matches ?? []).map((order) => order.id);
+      matchingOrderIds = ids;
     }
   }
 
   let listQuery = supabase
     .from("order_vendors")
     .select(
-      "id, status, subtotal_minor, created_at, courier_name, tracking_ref, handed_over_at, order:orders(id, public_reference, recipient_name, contact_phone, city, governorate, notes, gift_wrap, gift_message, preferred_delivery_date, delivery_time_note, created_at), order_items(id, product_name, quantity, unit_price_minor, line_total_minor), refund_cases(id)",
+      "id, order_id, status, subtotal_minor, created_at, courier_name, tracking_ref, handed_over_at, order_items(id, product_name, quantity, unit_price_minor, line_total_minor), refund_cases(id)",
       { count: "exact" },
     )
     .eq("vendor_id", access.vendorId);
@@ -201,8 +202,12 @@ export default async function VendorOrdersPage({
   }
 
   const suborders = listResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    suborders.map((suborder) => suborder.order_id),
+  );
   const openCount = openTotal ?? 0;
-  const loadFailed = Boolean(listResult.error);
+  const loadFailed = Boolean(listResult.error || orderSummaries.error);
   const activeFilter = FILTERS.find((option) => option.value === filter);
 
   return (
@@ -389,7 +394,7 @@ export default async function VendorOrdersPage({
         ) : (
           <ul className="flex flex-col gap-4">
             {suborders.map((suborder) => {
-              const order = suborder.order;
+              const order = orderSummaries.data.get(suborder.order_id);
               const status: OrderStatus = isOrderStatus(suborder.status)
                 ? suborder.status
                 : "placed";
@@ -444,15 +449,9 @@ export default async function VendorOrdersPage({
                       {order ? (
                         <div className="mt-2 text-sm leading-relaxed">
                           <p className="font-medium text-ink">
-                            {order.recipient_name
-                              ? maskName(order.recipient_name)
-                              : "Customer"}
+                            {order.recipient_name}
                           </p>
-                          <p className="text-ink-soft">
-                            {order.contact_phone
-                              ? maskPhone(order.contact_phone)
-                              : "—"}
-                          </p>
+                          <p className="text-ink-soft">{order.contact_phone}</p>
                           <p className="mt-1 text-ink-soft">
                             {order.city}, {order.governorate}
                           </p>

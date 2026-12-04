@@ -430,6 +430,56 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
+-- TEST 6b2: staff cannot read the full parent order through PostgREST, but the
+-- masked vendor views still expose the fields needed to fulfil and search.
+-- ---------------------------------------------------------------------------
+set request.jwt.claim.sub = '21100000-0000-0000-0000-000000000002';
+set request.jwt.claims = '{"sub":"21100000-0000-0000-0000-000000000002"}';
+do $$
+declare
+  v_oid   uuid;
+  v_seen  int;
+  v_name  text;
+  v_phone text;
+  v_view  int;
+  v_hits  int;
+begin
+  v_oid := current_setting('gifto_test.order_id')::uuid;
+
+  select count(*) into v_seen from public.orders where id = v_oid;
+  if v_seen <> 0 then
+    raise exception 'TEST 6b2 FAILED: staff read % full parent order row(s)', v_seen;
+  end if;
+
+  select count(*) into v_view from public.vendor_order_summaries where id = v_oid;
+  if v_view <> 1 then
+    raise exception 'TEST 6b2 FAILED: staff saw % masked summary row(s)', v_view;
+  end if;
+
+  select recipient_name, contact_phone into v_name, v_phone
+    from public.vendor_order_details where id = v_oid;
+
+  if v_name = 'Sara Buyer' or v_phone = '01001112233' then
+    raise exception 'TEST 6b2 FAILED: staff saw full contact name/phone';
+  end if;
+  if v_name is null or v_phone is null then
+    raise exception 'TEST 6b2 FAILED: masked view returned no contact fields';
+  end if;
+
+  select count(*) into v_hits
+    from public.search_vendor_orders(
+      '41100000-0000-0000-0000-000000000001',
+      'Sara Buyer'
+    )
+   where search_vendor_orders = v_oid;
+  if v_hits <> 1 then
+    raise exception 'TEST 6b2 FAILED: staff search did not find their own order';
+  end if;
+
+  raise notice 'TEST 6b2 PASSED: staff reads masked views only and can search IDs';
+end $$;
+
+-- ---------------------------------------------------------------------------
 -- TEST 6c: a pending shop cannot read order, suborder, item, stock or PII data
 -- ---------------------------------------------------------------------------
 set request.jwt.claim.sub = '21100000-0000-0000-0000-000000000004';
