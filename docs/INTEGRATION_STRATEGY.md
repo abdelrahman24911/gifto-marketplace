@@ -1,5 +1,12 @@
 # Gifto - Integration Strategy
 
+> **2026-12-04 update — current branch state:** the active branch is
+> `fix/checklist-2026-12-04` at the final docs tip (gate commit `b268534`), 0 behind / 83 ahead of `main` including the report commit.
+> Migrations 74-77 exist locally and are not applied on hosted; the highest
+> applied migration remains 73. Current gates, remaining actions, and merge
+> preparation are in `docs/FINAL_CHECKLIST_REPORT_2026-12-04.md`. The phase plan
+> below describes the older `1b813d4` base and must be re-baselined before use.
+
 - Date: 2026-11-25
 - Integration base: `1b813d4` (`fix/delivery-coverage-gate`, also production)
 - Target: `main` at `b369412`, currently 63 commits behind

@@ -1,5 +1,12 @@
 # Gifto - Final Branch Reconciliation
 
+> **2026-12-04 update — current branch state:** the active branch is now
+> `fix/checklist-2026-12-04` at the final docs tip (gate commit `b268534`), 0 behind / 83 ahead of `main` including the report commit.
+> Migrations 74-77 exist locally and are not applied on hosted; the highest
+> applied migration remains 73. The gates and checklist results are in
+> `docs/FINAL_CHECKLIST_REPORT_2026-12-04.md`. Sections below describe the older
+> `1b813d4` reconciliation base and are retained as history.
+
 - Reconciliation date: 2026-11-25
 - Repository: `C:\Users\bodyo\OneDrive\Desktop\gifto-marketplace`
 - Current branch: `demo-readiness-stabilization`
