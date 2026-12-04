@@ -77,6 +77,23 @@ begin
   raise notice 'TEST owner read PASSED';
 end $$;
 
+do $$
+begin
+  insert into public.vendor_members (vendor_id, profile_id, role)
+  values (
+    'bbbbbbbb-0000-0000-0000-000000001001',
+    '11111111-1111-4111-8111-111111111104',
+    'staff'
+  );
+  raise exception using
+    message = 'TEST owner direct membership insert FAILED: insert allowed',
+    errcode = '99999';
+exception
+  when sqlstate '99999' then raise;
+  when insufficient_privilege then
+    raise notice 'TEST owner direct membership insert PASSED';
+end $$;
+
 reset role;
 set role authenticated;
 set request.jwt.claim.sub = '11111111-1111-4111-8111-111111111103';
