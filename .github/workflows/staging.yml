@@ -1,0 +1,165 @@
+name: Staging
+
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-smoke
+  cancel-in-progress: true
+
+env:
+  STAGING_URL: ${{ vars.STAGING_URL || 'https://gifto-staging-git-staging-abdelrahman-acab.vercel.app' }}
+  STAGING_PROJECT_ID: prj_5XwiMYMTL9qPB5lgEGMRuAuMO0UZ
+  VERCEL_TEAM_ID: team_5vTgIQ6Fd18L7CTmK2weAIWi
+  STAGING_BYPASS_SECRET: ${{ secrets.STAGING_BYPASS_SECRET }}
+  VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+
+jobs:
+  smoke:
+    name: staging smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify staging host and protection
+        env:
+          STAGING_URL: ${{ env.STAGING_URL }}
+        run: |
+          set -euo pipefail
+          host=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).netloc)' "$STAGING_URL")
+          case "$host" in
+            gifto-staging*.vercel.app) ;;
+            *)
+              echo "::error::STAGING_URL is not a gifto-staging Vercel host: $host"
+              exit 1
+              ;;
+          esac
+          if [ "$host" = "gifto-marketplace.vercel.app" ]; then
+            echo "::error::STAGING_URL points at the production project"
+            exit 1
+          fi
+
+          headers=$(mktemp)
+          code=$(curl -sS -D "$headers" -o /dev/null -w '%{http_code}' --max-redirs 0 "$STAGING_URL")
+          if [ "$code" != "302" ]; then
+            echo "::error::Expected 302 Vercel Authentication challenge, got HTTP $code"
+            exit 1
+          fi
+          location=$(awk 'BEGIN { IGNORECASE = 1 } /^location:/ { sub(/^[^:]+:[ ]*/, ""); print; exit }' "$headers" | tr -d '\r')
+          python3 - "$location" "$STAGING_URL" <<'PY'
+          import sys
+          import urllib.parse
+
+          location = sys.argv[1]
+          staging = sys.argv[2]
+          sso = urllib.parse.urlparse(location)
+          staging_url = urllib.parse.urlparse(staging)
+          if sso.scheme != "https" or sso.netloc != "vercel.com" or sso.path != "/sso-api":
+              raise SystemExit("unexpected SSO location")
+          target = urllib.parse.parse_qs(sso.query).get("url", [""])[0]
+          target_url = urllib.parse.urlparse(target)
+          if target_url.scheme != staging_url.scheme or target_url.netloc != staging_url.netloc:
+              raise SystemExit("SSO target does not match the staging URL")
+          if "gifto-marketplace" in target_url.netloc:
+              raise SystemExit("SSO target points at the production project")
+          PY
+          echo "staging protection challenge is correct"
+
+      - name: Require smoke credentials
+        run: |
+          set -euo pipefail
+          if [ -z "${STAGING_BYPASS_SECRET:-}" ]; then
+            echo "::error::STAGING_BYPASS_SECRET is required to verify the protected staging marker. Create a staging Protection Bypass for Automation secret and add it to GitHub Actions secrets."
+            exit 1
+          fi
+          if [ -z "${VERCEL_TOKEN:-}" ]; then
+            echo "::error::VERCEL_TOKEN is required to verify the staging project, deployment, and freshness."
+            exit 1
+          fi
+
+      - name: Verify staging deployment and freshness
+        run: |
+          set -euo pipefail
+          curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" 'https://api.vercel.com/v2/user' > /dev/null
+          curl -fsS -H "Authorization: Bearer $VERCEL_TOKEN" "https://api.vercel.com/v2/teams/$VERCEL_TEAM_ID" > /dev/null
+
+          host=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.urlparse(sys.argv[1]).netloc)' "$STAGING_URL")
+          ready=0
+          for i in $(seq 1 40); do
+            alias_json=$(curl -sS -H "Authorization: Bearer $VERCEL_TOKEN" "https://api.vercel.com/v4/aliases?alias=$host&teamId=$VERCEL_TEAM_ID" || true)
+            deployment_id=$(printf '%s' "$alias_json" | jq -r '.aliases[0].deploymentId // empty' 2>/dev/null || true)
+
+            list_json=$(curl -sS -H "Authorization: Bearer $VERCEL_TOKEN" "https://api.vercel.com/v6/deployments?projectId=$STAGING_PROJECT_ID&teamId=$VERCEL_TEAM_ID&limit=50" || true)
+            latest_json=$(printf '%s' "$list_json" | jq -c '[.deployments[] | select(.meta.githubCommitRef == "staging")] | sort_by(.createdAt) | last // empty' 2>/dev/null || true)
+            latest_id=$(printf '%s' "$latest_json" | jq -r '.uid // empty' 2>/dev/null || true)
+            project=$(printf '%s' "$latest_json" | jq -r '.projectId // empty' 2>/dev/null || true)
+            target=$(printf '%s' "$latest_json" | jq -r '.target // empty' 2>/dev/null || true)
+            state=$(printf '%s' "$latest_json" | jq -r '.readyState // empty' 2>/dev/null || true)
+            branch=$(printf '%s' "$latest_json" | jq -r '.meta.githubCommitRef // empty' 2>/dev/null || true)
+            commit=$(printf '%s' "$latest_json" | jq -r '.meta.githubCommitSha // empty' 2>/dev/null || true)
+            created=$(printf '%s' "$latest_json" | jq -r '.createdAt // empty' 2>/dev/null || true)
+
+            if [ -n "$deployment_id" ] && [ "$deployment_id" = "$latest_id" ] &&
+               [ "$project" = "$STAGING_PROJECT_ID" ] &&
+               [ "$state" = "READY" ] && [ "$branch" = "staging" ] &&
+               { [ "$GITHUB_EVENT_NAME" != "push" ] || [ "$commit" = "$GITHUB_SHA" ]; }; then
+              ready=1
+              break
+            fi
+
+            echo "attempt $i: staging deployment not ready for the expected commit (alias=${deployment_id:-none}, latest=${latest_id:-none}, state=${state:-unknown}, branch=${branch:-unknown}, commit=${commit:-unknown})"
+            sleep 15
+          done
+
+          if [ "$ready" != "1" ]; then
+            echo "::error::Staging alias did not resolve to the expected READY staging deployment"
+            exit 1
+          fi
+
+          if [ -z "$created" ]; then
+            echo "::error::Could not read the staging deployment creation time"
+            exit 1
+          fi
+
+          now=$(date +%s%3N)
+          age=$((now - created))
+          max_age=86400000
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            max_age=7200000
+          fi
+          if [ "$age" -gt "$max_age" ]; then
+            echo "::error::Staging deployment is stale for this event (age_ms=$age, max_ms=$max_age)"
+            exit 1
+          fi
+
+          echo "staging deployment verified: project=$project target=${target:-preview} branch=$branch commit=$commit deployment=$deployment_id"
+
+      - name: Verify staging environment marker
+        run: |
+          set -euo pipefail
+          code=$(curl -sS -H "x-vercel-protection-bypass: $STAGING_BYPASS_SECRET" -o /tmp/staging.html -w '%{http_code}' "$STAGING_URL")
+          if [ "$code" != "200" ]; then
+            echo "::error::Expected 200 with the staging protection bypass, got HTTP $code"
+            exit 1
+          fi
+          grep -q 'data-environment="staging"' /tmp/staging.html
+          grep -q 'Staging environment' /tmp/staging.html
+          grep -q 'noindex' /tmp/staging.html
+          if grep -q 'data-environment="production"' /tmp/staging.html; then
+            echo "::error::Production environment marker found on staging"
+            exit 1
+          fi
+          if grep -q 'gifto-marketplace\.vercel\.app' /tmp/staging.html; then
+            echo "::error::Production site host found in the staging response"
+            exit 1
+          fi
+          if grep -q 'hqusykdyjpruysxezsrn' /tmp/staging.html; then
+            echo "::error::Production Supabase project ref found in the staging response"
+            exit 1
+          fi
+          echo "staging environment marker verified"
