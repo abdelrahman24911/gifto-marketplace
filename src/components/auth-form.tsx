@@ -3,13 +3,12 @@
 import { Link, useRouter } from "@/i18n/navigation";
 import { useState } from "react";
 
-import { createClient } from "@/lib/supabase/client";
-import { getAuthCallbackUrl, getSafeAuthPath } from "@/lib/auth-redirect";
+import { getSafeAuthPath } from "@/lib/auth-redirect";
 import { useToast } from "@/components/toast-provider";
 
 import {
-  checkSignupQuota,
   signInAccount,
+  signUpAccount,
 } from "@/app/[locale]/(auth)/quota-actions";
 
 type Mode = "login" | "signup";
@@ -73,40 +72,21 @@ export function AuthForm({ mode, initialError }: { mode: Mode; initialError?: st
       return;
     }
 
-    const gate = await checkSignupQuota();
-    if (gate.limited) {
-      setError(gate.message ?? "Please wait and try again.");
+    const result = await signUpAccount(email, password, fullName, redirectTo);
+    if (result.status === "error") {
+      setError(result.error);
+      setBusy(false);
+      return;
+    }
+    if (result.status === "confirm") {
+      setMessage(result.message);
       setBusy(false);
       return;
     }
 
-    const supabase = createClient();
-
-    try {
-      const { data, error: signUpError } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: { full_name: fullName },
-          emailRedirectTo: getAuthCallbackUrl(redirectTo),
-        },
-      });
-      if (signUpError) {
-        setError(signUpError.message);
-        return;
-      }
-      if (data.session) {
-        flash("Account created — welcome to Gifto.", "success");
-        router.push(redirectTo);
-        router.refresh();
-      } else {
-        setMessage("Check your email to confirm your account, then sign in.");
-      }
-    } catch {
-      setError("Something went wrong. Please try again.");
-    } finally {
-      setBusy(false);
-    }
+    flash("Account created - welcome to Gifto.", "success");
+    router.push(result.redirectTo);
+    router.refresh();
   }
 
   return (

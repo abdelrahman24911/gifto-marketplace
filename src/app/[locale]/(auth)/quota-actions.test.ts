@@ -6,6 +6,7 @@ const state = vi.hoisted(() => ({
   quota: null as AuthQuotaResult | null,
   signInError: null as { message: string } | null,
   signIn: vi.fn(),
+  signUp: vi.fn(),
   redirect: vi.fn(),
 }));
 
@@ -15,12 +16,17 @@ vi.mock("@/lib/rate-limit", () => ({
 
 vi.mock("@/lib/supabase/server", () => ({
   createClient: vi.fn(async () => ({
-    auth: { signInWithPassword: state.signIn },
+    auth: {
+      signInWithPassword: state.signIn,
+      signUp: state.signUp,
+    },
   })),
 }));
 
 vi.mock("@/lib/auth-redirect", () => ({
   getSafeAuthPath: (path?: string | null) => path ?? "/account",
+  getAuthCallbackUrl: (path?: string | null) =>
+    `https://gifto.example/auth/callback?next=${path ?? "/account"}`,
 }));
 
 vi.mock("next/navigation", () => ({
@@ -30,7 +36,12 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-import { checkLoginQuota, checkSignupQuota, signInAccount } from "./quota-actions";
+import {
+  checkLoginQuota,
+  checkSignupQuota,
+  signInAccount,
+  signUpAccount,
+} from "./quota-actions";
 
 function allowedQuota(): AuthQuotaResult {
   return { limited: false, unavailable: false, failure: null, message: null };
@@ -63,6 +74,10 @@ describe("signInAccount quota gate (P3)", () => {
     state.quota = allowedQuota();
     state.signInError = null;
     state.signIn.mockImplementation(async () => ({ error: state.signInError }));
+    state.signUp.mockImplementation(async () => ({
+      data: { session: null },
+      error: null,
+    }));
   });
 
   it("returns the configuration message, not the rate-limit message, when the quota service is not configured", async () => {
@@ -108,6 +123,86 @@ describe("signInAccount quota gate (P3)", () => {
     const result = await signInAccount("user@example.com", "wrong");
     expect(result).toEqual({ error: "Invalid login credentials" });
     expect(state.redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe("signUpAccount quota gate (P1-12)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.quota = allowedQuota();
+    state.signUp.mockImplementation(async () => ({
+      data: { session: null },
+      error: null,
+    }));
+  });
+
+  it("checks signup quota before calling Supabase Auth", async () => {
+    state.quota = unavailableQuota("configuration");
+    const result = await signUpAccount(
+      " New@Example.com ",
+      "secret123",
+      "New Customer",
+      "/account",
+    );
+    expect(result).toEqual({
+      status: "error",
+      error:
+        "This action is temporarily unavailable because the rate-limit service is not configured. Please contact support.",
+    });
+    expect(state.signUp).not.toHaveBeenCalled();
+  });
+
+  it("signs up through the server client with normalized values", async () => {
+    const result = await signUpAccount(
+      " New@Example.com ",
+      "secret123",
+      " New Customer ",
+      "/vendor",
+    );
+    expect(result).toEqual({
+      status: "confirm",
+      message: "Check your email to confirm your account, then sign in.",
+    });
+    expect(state.signUp).toHaveBeenCalledWith({
+      email: "new@example.com",
+      password: "secret123",
+      options: {
+        data: { full_name: "New Customer" },
+        emailRedirectTo:
+          "https://gifto.example/auth/callback?next=/vendor",
+      },
+    });
+  });
+
+  it("returns the safe redirect path when Supabase creates a session", async () => {
+    state.signUp.mockResolvedValue({
+      data: { session: { access_token: "cookie-session" } },
+      error: null,
+    });
+    const result = await signUpAccount(
+      "new@example.com",
+      "secret123",
+      "New Customer",
+      "/vendor",
+    );
+    expect(result).toEqual({ status: "signed-in", redirectTo: "/vendor" });
+  });
+
+  it("returns the Auth error without redirecting", async () => {
+    state.signUp.mockResolvedValue({
+      data: { session: null },
+      error: { message: "User already registered" },
+    });
+    const result = await signUpAccount(
+      "new@example.com",
+      "secret123",
+      "New Customer",
+      "/account",
+    );
+    expect(result).toEqual({
+      status: "error",
+      error: "User already registered",
+    });
   });
 });
 
