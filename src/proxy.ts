@@ -98,9 +98,22 @@ function supabaseOrigin(): string {
   }
 }
 
+function sentryOrigin(): string {
+  const raw =
+    process.env.NEXT_PUBLIC_SENTRY_DSN ?? process.env.SENTRY_DSN;
+  if (!raw) return "";
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return "";
+  }
+}
+
 function contentSecurityPolicy(nonce: string): string {
   const supabase = supabaseOrigin();
   const supabaseSource = supabase ? ` ${supabase}` : "";
+  const sentry = sentryOrigin();
+  const sentrySource = sentry ? ` ${sentry}` : "";
   const scriptSrc = [
     "'self'",
     `'nonce-${nonce}'`,
@@ -120,7 +133,7 @@ function contentSecurityPolicy(nonce: string): string {
     "style-src 'self' 'unsafe-inline'",
     `img-src 'self'${supabaseSource}`,
     "font-src 'self'",
-    `connect-src 'self'${supabaseSource}`,
+    `connect-src 'self'${supabaseSource}${sentrySource}`,
   ].join("; ");
 }
 

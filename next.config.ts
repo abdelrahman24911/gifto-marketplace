@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import createNextIntlPlugin from "next-intl/plugin";
+import { withSentryConfig } from "@sentry/nextjs/config";
 
 // next-intl request config (locale + messages per request, P1-10).
 const withNextIntl = createNextIntlPlugin("./src/i18n/request.ts");
@@ -129,4 +130,10 @@ const nextConfig: NextConfig = {
   },
 };
 
-export default withNextIntl(nextConfig);
+const intlConfig = withNextIntl(nextConfig);
+
+export default withSentryConfig(intlConfig, {
+  org: "gifto-u6",
+  project: "gifto-marketplace",
+  silent: true,
+});

@@ -17,12 +17,18 @@
 > passed all 17 suites locally. `.gitattributes` keeps `*.sh` LF on Windows.
 > Hosted rows below remain **UNVERIFIED** — no hosted access was used.
 
+> **Staging refresh (2026-12-04):** the two staging rows and the backup-drill
+> row were updated from the staging setup record and a live anonymous request.
+> All other hosted rows remain UNVERIFIED; no production credentials or hosted
+> database access were used.
+>
 > This file is the single hosted-state table for the repo (P0-01, H-17).
-> Every hosted row below is **UNVERIFIED**: this session had no Supabase CLI
-> login, no Vercel access, and no production credentials, and the task forbids
-> accessing production credentials or mutating hosted services. Nothing in this
-> table is asserted about the live project without an evidence entry saying
-> how it was observed. The README's earlier hosted-state claims (migrations
+> Unless a row's Evidence cell names a concrete read-only check, hosted rows are
+> **UNVERIFIED**: the original session had no Supabase CLI login, no Vercel
+> access, and no production credentials, and the task forbids accessing
+> production credentials or mutating hosted services. Nothing in this table is
+> asserted about the live project without an evidence entry saying how it was
+> observed. The README's earlier hosted-state claims (migrations
 > 1–27 applied, project ref `hqusykdyjpruysxezsrn`) are prior records, not
 > re-verified here. Local, verifiable facts (migration files present, suite
 > files present) are recorded as OBSERVED (local) and are not hosted claims.
@@ -72,11 +78,11 @@
 | Production `is_demo` count | 0 | UNVERIFIED | No hosted database access; no read-only count query run. Nothing was deleted. | 2026-11-20 |
 | Backups (Supabase) | On, with a known retention window | UNVERIFIED | No Supabase dashboard access in this session. | 2026-11-20 |
 | PITR (point-in-time recovery) | On | UNVERIFIED | No Supabase dashboard access in this session. | 2026-11-20 |
-| Staging Supabase project | Exists, separate from production | OPEN — does not exist as far as this session can establish | No staging project reference exists in the repo or README; no dashboard access to confirm. Treated as not existing until proven otherwise. **Staging setup task (P0-02):** owner to create a separate Supabase project (disposable data, its own project ref and keys) plus a staging Vercel environment pointing at it; a change reaches staging by deploying the branch there and a second person verifies it before any production deploy. Nothing in this repo can create the hosted staging project. | 2026-11-20 |
-| Staging Vercel environment | Exists | OPEN — does not exist as far as this session can establish | No staging environment reference exists in the repo; no Vercel access to confirm. See staging Supabase task above. | 2026-11-20 |
-| Monitoring (error tracking / uptime) | Live provider configured | OPEN — wired, not live (P0-02) | Sentry SDK `@sentry/nextjs` installed; `sentry.client/server/edge.config.ts` + `src/instrumentation.ts` added, all no-ops without a DSN (no DSN/key committed). UptimeRobot monitors defined in `docs/monitoring/UPTIME_ROBOT.md` (production homepage, 5-min checks) — **not yet created in the dashboard**, alert contact not yet supplied. **Provider choice (Sentry + UptimeRobot, free tiers) is Muse-recommended only; no separate explicit owner approval was recorded, so it is not an owner-approved decision.** To go live: owner creates a Sentry project and an UptimeRobot account, sets `NEXT_PUBLIC_SENTRY_DSN` / `SENTRY_DSN` in Vercel, and creates the two monitors. | 2026-11-20 |
+| Staging Supabase project | Exists, separate from production | EXISTS (recorded 2026-11-26): project ref `gsrrvxgyvfoathchcolc`, region eu-central-1, 73 migrations applied, seeded with disposable demo data | `docs/STAGING_SETUP_REPORT.md` §2.1 and `docs/STAGING_INFRASTRUCTURE_AUDIT.md`; read-only setup record, not independently re-queried in this session | 2026-11-26 |
+| Staging Vercel environment | Exists | EXISTS: separate `gifto-staging` project (`prj_5XwiMYMTL9qPB5lgEGMRuAuMO0UZ`), branch alias `https://gifto-staging-git-staging-abdelrahman-acab.vercel.app`; anonymous request returns HTTP 302 to Vercel SSO (checked 2026-12-04) | `docs/STAGING_SETUP_REPORT.md` §2.2; `curl -sS -o /dev/null -w '%{http_code}' --max-redirs 0 <branch alias>` returned 302 | 2026-12-04 |
+| Monitoring (error tracking / uptime) | Live provider configured | OPEN — local Sentry verification complete; production deployment pending (P0-02) | Sentry SDK `@sentry/nextjs` is installed and configured in `sentry.client/server/edge.config.ts` plus `src/instrumentation.ts`. Project `gifto-marketplace` exists in the `gifto-u6` Sentry organization and local DSNs are set in `.env.local`; a real test error reached Sentry. Production still needs `NEXT_PUBLIC_SENTRY_DSN`, `SENTRY_DSN`, release/environment settings, and source-map upload credentials in Vercel. **2026-12-04 review:** `@sentry/nextjs` 11.16.0 config replayed and built locally; replay masks all text/inputs by default and PII collection is opted out; CSP allows the Sentry ingest origin. No production DSN was verified. UptimeRobot monitors remain to be created from `docs/monitoring/UPTIME_ROBOT.md`. | 2026-12-04 |
 | CI | GitHub Actions runs three jobs on every push/PR: `app` (lint, typecheck, i18n, Vitest, build), `security-headers` (isolated Playwright CSP/header lane), and `rls` (all 17 SQL suites) | THREE-JOB CI PASSED ON PR #1 REMEDIATION COMMIT `d4e6e0e` (2026-11-22); push run needed one rerun after a Docker pull failure in the `rls` container setup | `.github/workflows/ci.yml` has three jobs: `app` (lint, typecheck, i18n, Vitest, build); `security-headers` (production build + loopback Supabase stub + `playwright.security.config.ts`, 4/4 local); `rls` (disposable `supabase/postgres:17.11.0.003`, all migrations, `scripts/run-rls-suites.sh`). Local validation 2026-11-22: lint, typecheck, i18n (774 calls), Vitest 58 files / 538 tests, build, all 17 SQL suites, and the security-header lane pass. `scripts/auth-emulation.sql` checks whether `service_role` already has `BYPASSRLS`, only attempts the `ALTER` when missing (failing loudly if a superuser would be required), and asserts `anon`/`authenticated` do not bypass RLS. `.gitattributes` keeps `*.sh` LF. PR #1 remediation commit `d4e6e0e` passed all three jobs: PR run https://github.com/abdelrahman24911/gifto-marketplace/actions/runs/44966671507 and push run https://github.com/abdelrahman24911/gifto-marketplace/actions/runs/44966667711. The push run's `rls` job failed in attempt 1 during `Initialize containers` because the Docker pull failed; attempt 2 passed `app`, `security-headers`, and `rls`. This is CI verification of the workflow, not of hosted/staging state. | 2026-11-22 |
-| Backup drill | One recorded restore drill with matching row counts | BLOCKED (P0-02) | No backup dump or dashboard backup access was available in this session (no hosted access), so no restore was performed. Runnable procedure added: `scripts/backup-drill.sh <dump> <source counts>` restores into a disposable database and compares orders / order_vendors / commission_entries / settlements counts. To run: owner supplies a backup dump (or dashboard access) plus the source counts. | 2026-11-20 |
+| Backup drill | Encrypted production backup and a restore test with matching table/foreign-key checks | PARTIAL — local encrypted backup and restore test recorded; hosted backup/PITR and a full auth+storage restore remain UNVERIFIED | Pipeline: `scripts/backup/run-production-backup.ps1` (encrypted sets, hashes, metadata) and `scripts/restore/run-restore-test.ps1` into a disposable `postgres:17` container; evidence in `docs/BACKUP_AND_RESTORE.md` and `docs/DISASTER_RECOVERY_RUNBOOK.md`. The legacy `scripts/backup-drill.sh` is retired and exits 2. | 2026-12-04 |
 
 ## P0-02 notes (2026-11-20)
 

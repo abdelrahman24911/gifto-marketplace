@@ -9,8 +9,13 @@ const dsn = process.env.NEXT_PUBLIC_SENTRY_DSN;
 if (dsn) {
   Sentry.init({
     dsn,
-    // Only a sample of transactions is traced; errors are always captured.
-    tracesSampleRate: 0.1,
+    tracesSampleRate: process.env.NODE_ENV === "production" ? 0.1 : 1.0,
+    replaysSessionSampleRate: 0.1,
+    replaysOnErrorSampleRate: 1.0,
+    integrations: [Sentry.replayIntegration()],
     // Do not send user PII (names, phone numbers, addresses) with events.
+    dataCollection: {
+      userInfo: false,
+    },
   });
 }
