@@ -18,6 +18,7 @@ import { requireVendorRole } from "@/lib/vendor";
 import { loadVendorOrderDetails } from "@/lib/vendor-order-details";
 
 import { VendorNotice, VendorPageHeader } from "../../ui";
+import { RecordCodCollectionForm } from "../record-cod-collection";
 import { SuborderActions } from "../suborder-actions";
 
 export const metadata = { title: "Order details — Gifto" };
@@ -41,29 +42,37 @@ export default async function VendorOrderDetailPage({
   const { vendor } = await searchParams;
   const { supabase, access, canManage } = await requireVendorRole(vendor);
 
-  const [suborderResult, eventsResult, refundResult] = await Promise.all([
-    supabase
-      .from("order_vendors")
-      .select(
-        "id, order_id, status, subtotal_minor, delivery_fee_minor, commission_rate, confirmed_at, shipped_at, delivered_at, cancelled_at, courier_name, tracking_ref, handed_over_at, created_at, order_items(id, product_id, product_name, product_slug, quantity, unit_price_minor, line_total_minor), commission_entries(amount_minor, status, commission_clawbacks(amount_minor, status))",
-      )
-      .eq("id", id)
-      .eq("vendor_id", access.vendorId)
-      .maybeSingle(),
-    supabase
-      .from("order_status_events")
-      .select(
-        "id, from_status, to_status, actor_role, reason_code, note, created_at",
-      )
-      .eq("order_vendor_id", id)
-      .order("created_at", { ascending: true }),
-    supabase
-      .from("refund_cases")
-      .select("id, status, created_at")
-      .eq("order_vendor_id", id)
-      .order("created_at", { ascending: false })
-      .limit(1),
-  ]);
+  const [suborderResult, eventsResult, refundResult, codResult] =
+    await Promise.all([
+      supabase
+        .from("order_vendors")
+        .select(
+          "id, order_id, status, subtotal_minor, delivery_fee_minor, commission_rate, confirmed_at, shipped_at, delivered_at, cancelled_at, courier_name, tracking_ref, handed_over_at, created_at, order_items(id, product_id, product_name, product_slug, quantity, unit_price_minor, line_total_minor), commission_entries(amount_minor, status, commission_clawbacks(amount_minor, status))",
+        )
+        .eq("id", id)
+        .eq("vendor_id", access.vendorId)
+        .maybeSingle(),
+      supabase
+        .from("order_status_events")
+        .select(
+          "id, from_status, to_status, actor_role, reason_code, note, created_at",
+        )
+        .eq("order_vendor_id", id)
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("refund_cases")
+        .select("id, status, created_at")
+        .eq("order_vendor_id", id)
+        .order("created_at", { ascending: false })
+        .limit(1),
+      supabase
+        .from("cod_collections")
+        .select(
+          "id, expected_minor, collected_minor, collected_at, note",
+        )
+        .eq("order_vendor_id", id)
+        .maybeSingle(),
+    ]);
 
   if (suborderResult.error) {
     return (
@@ -105,6 +114,15 @@ export default async function VendorOrderDetailPage({
     .sort((a, b) => a.id.localeCompare(b.id));
   const events = eventsResult.data ?? [];
   const refundCase = (refundResult.data ?? [])[0] ?? null;
+  const codCollection = codResult.data;
+  const codExpectedMinor =
+    codCollection?.expected_minor ??
+    suborder.subtotal_minor + suborder.delivery_fee_minor;
+  const codVarianceMinor =
+    codCollection?.collected_minor === null ||
+    codCollection?.collected_minor === undefined
+      ? null
+      : codCollection.collected_minor - codExpectedMinor;
   const commission = suborder.commission_entries;
   const commissionNote = returnedCommissionNote({
     status: suborder.status ?? "",
@@ -220,7 +238,10 @@ export default async function VendorOrderDetailPage({
                 </p>
               ) : null}
               <p className="mt-2 text-xs text-ink-mute">
-                Cash on delivery — collect {formatEgp(suborder.subtotal_minor)}
+                Cash on delivery - collect{" "}
+                {formatEgp(
+                  suborder.subtotal_minor + suborder.delivery_fee_minor,
+                )}
               </p>
             </div>
           ) : (
@@ -283,6 +304,68 @@ export default async function VendorOrderDetailPage({
           </div>
         </section>
       ) : null}
+
+      <section className="mt-4 rounded-2xl border border-line bg-paper-soft px-4 py-4 sm:px-5">
+        <p className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">
+          COD cash
+        </p>
+        {codResult.error ? (
+          <p className="mt-2 text-sm text-ink-mute">
+            The cash record for this order line could not be loaded.
+          </p>
+        ) : codCollection?.collected_at &&
+          codCollection.collected_minor !== null ? (
+          <div className="mt-2 text-sm leading-relaxed">
+            <p className="font-medium text-ink">
+              Cash collected: {formatEgp(codCollection.collected_minor)}
+            </p>
+            <p className="text-xs text-ink-mute">
+              Expected {formatEgp(codExpectedMinor)}
+              {codVarianceMinor === 0
+                ? " - full amount received"
+                : codVarianceMinor !== null && codVarianceMinor < 0
+                  ? ` - short by ${formatEgp(Math.abs(codVarianceMinor))}`
+                  : codVarianceMinor !== null
+                    ? ` - ${formatEgp(codVarianceMinor)} above expected`
+                    : ""}
+              {" - recorded "}
+              {formatDateTime(codCollection.collected_at)}
+            </p>
+            {codCollection.note ? (
+              <p className="mt-2 rounded-lg bg-paper-deep/70 px-3 py-2 text-xs text-ink-soft">
+                {codCollection.note}
+              </p>
+            ) : null}
+          </div>
+        ) : codCollection ? (
+          <div className="mt-2">
+            <p className="text-sm text-ink-soft">
+              Expected cash: {formatEgp(codExpectedMinor)}. The shop has not
+              recorded the cash collected for this delivery.
+            </p>
+            {canManage && status === "delivered" ? (
+              <RecordCodCollectionForm
+                suborderId={suborder.id}
+                vendorId={access.vendorId}
+                expectedMinor={codExpectedMinor}
+              />
+            ) : canManage ? (
+              <p className="mt-2 text-xs text-ink-mute">
+                Cash can be recorded while the order line is delivered.
+              </p>
+            ) : (
+              <p className="mt-2 text-xs text-ink-mute">
+                Only owners and managers can record COD cash.
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="mt-2 text-sm text-ink-mute">
+            No COD cash record exists for this order line yet. Mark it
+            delivered to open the cash ledger.
+          </p>
+        )}
+      </section>
 
       <section className="mt-4 rounded-2xl border border-line bg-paper-soft px-4 py-4 sm:px-5">
         <p className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">

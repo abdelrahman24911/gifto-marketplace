@@ -32,6 +32,7 @@ const ledgerQuery = {
   order: vi.fn(),
   range: vi.fn(),
   returns: vi.fn(),
+  maybeSingle: vi.fn(),
 };
 
 ledgerQuery.select.mockReturnValue(ledgerQuery);
@@ -39,6 +40,7 @@ ledgerQuery.eq.mockReturnValue(ledgerQuery);
 ledgerQuery.gte.mockReturnValue(ledgerQuery);
 ledgerQuery.order.mockReturnValue(ledgerQuery);
 ledgerQuery.range.mockReturnValue(ledgerQuery);
+ledgerQuery.maybeSingle.mockReturnValue(ledgerQuery);
 
 const supabase = { from: vi.fn(() => ledgerQuery) };
 
@@ -107,6 +109,10 @@ describe("VendorFinancePage pagination", () => {
       data: [],
       error: null,
       count: 5,
+    });
+    ledgerQuery.maybeSingle.mockResolvedValue({
+      data: null,
+      error: null,
     });
     mocks.fetchAllRows
       .mockResolvedValueOnce({

@@ -35,6 +35,8 @@
  *       preferred_delivery_date, delivery_time_note; gift parameters on the
  *       price-check checkout RPCs.
  * P0-67: demo containment switch (app_settings, demo_orders_allowed).
+ * B-03: COD cash ledger (cod_collections, vendor_cod_balances,
+ *       vendor_cod_remittances, vendor_cod_reconciliation).
  *
  * Regenerate from the live database once the Gifto project exists:
  *   supabase gen types typescript --project-id <ref> > src/lib/supabase/database.types.ts
@@ -1357,6 +1359,70 @@ export type Database = {
           },
         ];
       };
+      cod_collections: {
+        Row: {
+          id: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          currency: string;
+          expected_minor: number;
+          collected_minor: number | null;
+          collected_at: string | null;
+          recorded_by: string | null;
+          note: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          currency?: string;
+          expected_minor: number;
+          collected_minor?: number | null;
+          collected_at?: string | null;
+          recorded_by?: string | null;
+          note?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          order_vendor_id?: string;
+          vendor_id?: string;
+          currency?: string;
+          expected_minor?: number;
+          collected_minor?: number | null;
+          collected_at?: string | null;
+          recorded_by?: string | null;
+          note?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "cod_collections_order_vendor_id_fkey";
+            columns: ["order_vendor_id"];
+            isOneToOne: true;
+            referencedRelation: "order_vendors";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "cod_collections_vendor_id_fkey";
+            columns: ["vendor_id"];
+            isOneToOne: false;
+            referencedRelation: "vendors";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "cod_collections_recorded_by_fkey";
+            columns: ["recorded_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       settlements: {
         Row: {
           id: string;
@@ -2225,8 +2291,64 @@ export type Database = {
         };
         Relationships: [];
       };
+      vendor_cod_remittances: {
+        Row: {
+          settlement_id: string;
+          vendor_id: string;
+          amount_minor: number;
+          paid_amount_minor: number | null;
+          transfer_method: string | null;
+          transfer_reference: string | null;
+          proof_note: string | null;
+          remitted_at: string | null;
+        };
+        Relationships: [];
+      };
+      vendor_cod_balances: {
+        Row: {
+          vendor_id: string;
+          vendor_name: string;
+          cash_records: number;
+          expected_cash_minor: number;
+          collected_cash_minor: number;
+          uncollected_cash_minor: number;
+          commission_remitted_minor: number;
+          cash_held_minor: number;
+        };
+        Relationships: [];
+      };
+      vendor_cod_reconciliation: {
+        Row: {
+          id: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          order_id: string;
+          public_reference: string | null;
+          currency: string;
+          expected_minor: number;
+          collected_minor: number | null;
+          uncollected_minor: number;
+          collected_at: string | null;
+          note: string | null;
+          commission_entry_id: string | null;
+          commission_minor: number | null;
+          settlement_id: string | null;
+          settlement_status: SettlementStatus | null;
+          settlement_paid_at: string | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
+      record_cod_collection: {
+        Args: {
+          p_order_vendor_id: string;
+          p_amount_minor: number;
+          p_collected_at?: string;
+          p_note?: string | null;
+        };
+        Returns: string;
+      };
       search_vendor_orders: {
         Args: { p_vendor_id: string; p_term: string };
         Returns: string[];

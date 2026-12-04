@@ -168,8 +168,13 @@ export default async function VendorFinancePage({
     ledgerQuery = ledgerQuery.gte("earned_at", rangeStart.toISOString());
   }
 
-  const [entriesResult, settlementsResult, ledger, clawbacksResult] =
-    await Promise.all([
+  const [
+    entriesResult,
+    settlementsResult,
+    ledger,
+    clawbacksResult,
+    codBalanceResult,
+  ] = await Promise.all([
     fetchAllRows<CommissionEntryRecord>((from, to) =>
       supabase
         .from("commission_entries")
@@ -206,6 +211,13 @@ export default async function VendorFinancePage({
       .eq("vendor_id", access.vendorId)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false }),
+    supabase
+      .from("vendor_cod_balances")
+      .select(
+        "vendor_id, expected_cash_minor, collected_cash_minor, uncollected_cash_minor, commission_remitted_minor, cash_held_minor",
+      )
+      .eq("vendor_id", access.vendorId)
+      .maybeSingle(),
   ]);
 
   const entries = entriesResult.rows;
@@ -213,6 +225,7 @@ export default async function VendorFinancePage({
   const ledgerRows = ledger.data ?? [];
   const ledgerTotal = ledger.count ?? 0;
   const currentPage = clampPage(requestedPage, ledgerTotal);
+  const codBalance = codBalanceResult.data;
   const clawbacks = (
     (clawbacksResult.data ?? []) as unknown as VendorClawbackRow[]
   ).map((clawback) => ({
@@ -402,6 +415,57 @@ export default async function VendorFinancePage({
           </>
         )}
       </section>
+
+      {codBalance ? (
+        <section className="mt-6 rounded-2xl border border-line bg-paper-soft px-4 py-4 sm:px-5">
+          <VendorSectionHeading
+            title="COD cash"
+            description="Cash the shop collected on delivered orders, compared with commission already remitted to Gifto on paid settlements. Cash held includes the shop's own sale proceeds."
+          />
+          <dl className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              {
+                label: "Expected cash",
+                value: codBalance.expected_cash_minor,
+              },
+              {
+                label: "Cash collected",
+                value: codBalance.collected_cash_minor,
+              },
+              {
+                label: "Commission remitted",
+                value: codBalance.commission_remitted_minor,
+              },
+              {
+                label: "Cash held",
+                value: codBalance.cash_held_minor,
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-xl border border-line bg-paper px-4 py-3"
+              >
+                <dt className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">
+                  {item.label}
+                </dt>
+                <dd className="mt-1 font-display text-xl tabular-nums text-ink">
+                  {formatEgp(item.value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-xs text-ink-mute">
+            Still to collect: {formatEgp(codBalance.uncollected_cash_minor)}.
+            Record cash from a delivered order on its order detail page.
+          </p>
+        </section>
+      ) : codBalanceResult.error ? (
+        <div className="mt-6">
+          <VendorNotice tone="warning" role="status">
+            The COD cash position could not be loaded.
+          </VendorNotice>
+        </div>
+      ) : null}
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-b border-line">
         <nav aria-label="Finance views" className="flex gap-1">
