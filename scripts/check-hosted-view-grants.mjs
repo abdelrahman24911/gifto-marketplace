@@ -48,7 +48,24 @@ select
     from aclexplode(coalesce(c.relacl, acldefault('r', c.relowner))) acl
     join pg_roles r on r.oid = acl.grantee
     where r.rolname = 'authenticated'
-  ), '[]'::jsonb) as authenticated_direct_grants
+  ), '[]'::jsonb) as authenticated_direct_grants,
+  coalesce((
+    select jsonb_agg(
+      jsonb_build_object(
+        'column', a.attname,
+        'privilege', acl.privilege_type,
+        'grantable', acl.is_grantable
+      )
+      order by a.attname, acl.privilege_type
+    )
+    from pg_attribute a
+    cross join lateral aclexplode(a.attacl) acl
+    join pg_roles r on r.oid = acl.grantee
+    where a.attrelid = c.oid
+      and a.attnum > 0
+      and not a.attisdropped
+      and r.rolname = 'authenticated'
+  ), '[]'::jsonb) as authenticated_column_grants
 from pg_class c
 join pg_namespace n on n.oid = c.relnamespace
 where n.nspname = 'public'
@@ -153,8 +170,17 @@ async function main() {
       );
     }
 
+    const columnGrants = Array.isArray(row.authenticated_column_grants)
+      ? row.authenticated_column_grants
+      : [];
+    if (columnGrants.length > 0) {
+      failures.push(
+        `${view}: authenticated column grants are ${JSON.stringify(columnGrants)}, expected none`,
+      );
+    }
+
     console.log(
-      `${view}: updatable_mask=${row.updatable_mask}, direct=${JSON.stringify(directGrants)}`,
+      `${view}: updatable_mask=${row.updatable_mask}, direct=${JSON.stringify(directGrants)}, columns=${JSON.stringify(columnGrants)}`,
     );
   }
 
