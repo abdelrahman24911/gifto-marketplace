@@ -1330,6 +1330,16 @@ describe("notifyOrderPlaced never breaks checkout", () => {
     expect(String(customer?.body_text)).toContain("Roses x 2 - EGP 500.00");
     const admin = fake.inserts.find((row) => row.kind === "order_placed_admin");
     expect(String(admin?.body_text)).toContain("12 Nile Street");
+    const vendor = fake.inserts.find(
+      (row) => row.kind === "order_placed_vendor",
+    );
+    expect(String(vendor?.body_text)).toContain("12 Nile Street");
+    expect(String(vendor?.body_text)).not.toContain("customer@example.com");
+    expect(String(vendor?.body_text)).not.toContain("Happy birthday");
+    expect(String(vendor?.body_text)).not.toContain("Call before delivery");
+    expect(String(customer?.body_text)).toContain("customer@example.com");
+    expect(String(customer?.body_text)).toContain("Happy birthday");
+    expect(String(admin?.body_text)).toContain("customer@example.com");
   });
 
   it("falls back to platform-admin profiles when MAIL_ADMIN_TO is empty", async () => {

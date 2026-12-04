@@ -659,10 +659,37 @@ function formatCustomerBlock(input: OrderMailDetails): string {
   return lines.join("\n");
 }
 
+/**
+ * Vendor copies need the delivery destination, not the customer's account
+ * identity. Keep the recipient email, private gift message and free-form
+ * customer notes out of vendor mail so it only receives what fulfillment
+ * requires.
+ */
+function formatVendorDeliveryBlock(input: OrderMailDetails): string {
+  return [
+    input.recipientName,
+    input.contactPhone,
+    input.addressLine,
+    `${input.city}, ${input.governorate}`,
+  ].join("\n");
+}
+
 function formatGiftBlock(input: OrderMailDetails): string {
   const lines: string[] = [];
   if (input.giftWrap) lines.push("Gift wrap: Yes");
   if (input.giftMessage) lines.push(`Gift message: ${input.giftMessage}`);
+  if (input.preferredDeliveryDate) {
+    lines.push(`Preferred delivery date: ${input.preferredDeliveryDate}`);
+  }
+  if (input.deliveryTimeNote) {
+    lines.push(`Preferred delivery time: ${input.deliveryTimeNote}`);
+  }
+  return lines.join("\n");
+}
+
+function formatVendorGiftBlock(input: OrderMailDetails): string {
+  const lines: string[] = [];
+  if (input.giftWrap) lines.push("Gift wrap: Yes");
   if (input.preferredDeliveryDate) {
     lines.push(`Preferred delivery date: ${input.preferredDeliveryDate}`);
   }
@@ -722,7 +749,7 @@ export function orderPlacedVendorEmail(
   input: OrderMailDetails,
   vendor: OrderMailVendor,
 ): MailMessage {
-  const gift = formatGiftBlock(input);
+  const gift = formatVendorGiftBlock(input);
   const text =
     `New Gifto order for ${vendor.vendorName}: ${input.reference}\n\n` +
     section("Items", formatItemLines(vendor.items)) +
@@ -731,7 +758,7 @@ export function orderPlacedVendorEmail(
       ? `Delivery: ${formatEgp(vendor.deliveryFeeMinor)}\n`
       : "") +
     `\n` +
-    section("Deliver to", formatCustomerBlock(input)) +
+    section("Deliver to", formatVendorDeliveryBlock(input)) +
     section("Gift options", gift) +
     `Open your Gifto vendor dashboard to confirm and prepare this order:\n${vendor.dashboardUrl}`;
   return {
