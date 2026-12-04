@@ -93,14 +93,17 @@ jobs:
       PGDATABASE: gifto_rls_test
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
       - name: Wait for the Supabase image to create auth roles
         # pg_isready is not enough: the image creates anon/authenticated and
         # the auth schema after Postgres starts accepting connections.
         run: |
           for i in $(seq 1 60); do
-            if PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -tAc \
+            if psql -X -h localhost -U postgres -d postgres -tAc \
               "select count(*) from pg_roles where rolname in ('anon','authenticated')" | grep -qx "2" \
-              && PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -tAc \
+              && psql -X -h localhost -U postgres -d postgres -tAc \
               "select to_regrole('service_role') is not null" | grep -qx "t"; then
               echo "auth roles ready"
               exit 0
@@ -109,7 +112,11 @@ jobs:
           done
           echo "timed out waiting for auth roles" >&2
           exit 1
+      - name: Provision rehearsal marker
+        env:
+          GIFTO_REHEARSAL_PROVISION: "yes"
+        run: node scripts/rehearsal-target-guard.mjs --provision-marker --confirm
       - name: Create disposable test database
-        run: PGPASSWORD=postgres psql -h localhost -U postgres -d postgres -c "create database gifto_rls_test;"
+        run: psql -X -h localhost -U postgres -d postgres -c "create database gifto_rls_test;"
       - name: Run all RLS suites
         run: bash scripts/run-rls-suites.sh

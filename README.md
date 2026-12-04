@@ -124,8 +124,11 @@ Supabase stub), and `rls` (all RLS suites on a disposable
 CI uses no production credential and never touches a hosted project. The RLS
 suites can also be run locally with the same script against a disposable
 database - see `scripts/run-rls-suites.sh` for the required environment
-variables. Hosted state, staging, monitoring, and the backup drill are
-tracked in `docs/HOSTED_STATE.md`.
+variables. Local runs require the `gifto_rehearsal_control` marker database on
+port 5432; provision it once on the disposable server with
+`GIFTO_REHEARSAL_PROVISION=yes node scripts/rehearsal-target-guard.mjs --provision-marker --confirm`.
+Hosted state, staging, monitoring, and the backup drill are tracked in
+`docs/HOSTED_STATE.md`.
 
 > **CI RLS bootstrap fixed locally (2026-11-21):** a freshly created database
 > on the `supabase/postgres` image does not inherit `auth.users`, and the
@@ -158,6 +161,15 @@ way PostgREST does and abort non-zero on any failure. Each test sets both
 The suites are destructive, so they refuse to run unless
 `gifto.rls_test_disposable = 'yes'` is set in the same psql session. Each suite opens a
 transaction and ends with `rollback`, even on success.
+
+`scripts/run-rls-suites.sh` is additionally guarded by
+`scripts/rehearsal-target-guard.mjs`: it accepts only loopback/private servers on
+port 5432, the `postgres` user, and allowlisted disposable databases. It reads a
+marker database as proof that the server is a disposable rehearsal target.
+Provision that marker once on the disposable server with
+`GIFTO_REHEARSAL_PROVISION=yes node scripts/rehearsal-target-guard.mjs --provision-marker --confirm`
+after setting `PGHOST`, `PGPORT=5432`, `PGUSER=postgres`, `PGPASSWORD`, and
+`PGDATABASE=gifto_rls_test`.
 
 | Suite | Coverage |
 |---|---|

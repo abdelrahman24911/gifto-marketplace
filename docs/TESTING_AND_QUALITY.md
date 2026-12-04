@@ -17,11 +17,17 @@
 | RLS suites | `scripts/run-rls-suites.sh` on disposable local Postgres 16.15 | **18/18 PASS**, 0 failed, ~71 s | 18/18 | ✅ exact |
 | Settlement concurrency (FIN-001) | `node scripts/run-settlement-concurrency.mjs` | **PASS** — exactly one of two concurrent `mark_settlement_paid()` calls succeeded; other raised "This settlement is already paid." (23514); settlement paid once, payout proof recorded | PASS | ✅ |
 | Parent-status concurrency (H-01) | `node scripts/run-parent-status-concurrency.mjs` | **PASS** — concurrent suborder transitions derive correct parent status; rls_orders / rls_order_audit / rls_commissions re-run clean | PASS | ✅ |
-| C1 rehearsal | `bash scripts/rehearse-c1.sh` | **ALL CHECKS PASSED** (exit 0) — migrations 1–27 + fixtures, C1 applies, C1 re-run no-op, migrations 36–67 clean, negative/rollback/empty variants pass | ALL CHECKS PASSED | ✅ — **but moot on hosted** (C1 dead; see `FINANCIAL_INTEGRITY.md` §5) |
+| C1 rehearsal (driver retired 2026-12-04) | `bash scripts/rehearse-c1.sh` | **ALL CHECKS PASSED** (historical; driver now exits 2) — migrations 1–27 + fixtures, C1 applies, C1 re-run no-op, migrations 36–67 clean, negative/rollback/empty variants pass | ALL CHECKS PASSED | ✅ — **but moot on hosted** (C1 dead; see `FINANCIAL_INTEGRITY.md` §5) |
 | node:test scripts | `node --test scripts/check-deployment-preflight.test.mjs scripts/demo-target-guard.test.mjs` | **13/13 PASS** (preflight 4 + demo-target-guard 9) | 13/13 | ✅ exact |
 | Playwright (default lane) | **NOT RUN** | `--list` only: **51 tests in 9 files** (3 projects) | 8/8 browser pass on owner's machine only | Not re-verified — §5 |
 | Playwright (admin lane) | **NOT RUN** | `--list` only: **57 tests in 8 files** (1 project) | 8/8 (owner machine) | Not re-verified — §5 |
 | Playwright (security lane) | **NOT RUN** | Config exists; 4 tests in `security-headers.spec.ts` | — | Not re-verified |
+
+**Retired drivers (2026-12-04):** `scripts/rehearse-c1.sh` and
+`scripts/backup-drill.sh` now refuse to run (exit 2) pending rehearsal-guard
+integration. Their historical results above remain valid evidence, but neither
+command is runnable today. The production backup pipeline is
+`scripts/backup/run-production-backup.ps1` + `scripts/restore/run-restore-test.ps1`.
 
 **Bottom line:** every gate this audit could run locally passes, with numbers identical to the prior claims. The suite is unusually strong for a pre-launch codebase at the unit/SQL layer. The gaps are all at the browser/E2E and hosted-verification layers, which this environment cannot run — and which no local pass can substitute for.
 
@@ -61,7 +67,7 @@ The runner discovers `supabase/tests/*_test.sql` (18 files) and for **each suite
 ### 2.5 Financial tests
 
 - Unit: `finance.test.ts` (25), `money.test.ts` (16), `admin/settlements/actions.test.ts`, `vendor/finance/page.test.ts`, `refunds.test.ts` (7), `admin/refunds/actions.test.ts`, `vendor/refunds/actions.test.ts`.
-- SQL: `rls_commissions_test.sql` (TEST 1–23), `rls_refunds_test.sql` (TEST 1–20 + sub-tests), concurrency `mark_settlement_paid` runner (FIN-001), `rehearse-c1.sh` (C1 — ALL CHECKS PASSED on disposable data; moot on hosted).
+- SQL: `rls_commissions_test.sql` (TEST 1–23), `rls_refunds_test.sql` (TEST 1–20 + sub-tests), concurrency `mark_settlement_paid` runner (FIN-001), and the retired `rehearse-c1.sh` (historical ALL CHECKS PASSED; now exits 2; moot on hosted).
 - Migration chain exercised implicitly: every RLS suite re-applies migrations 1–71 fresh (18× in this audit's run). **No dedicated migration test file; no rollback test wired into CI** (rollback 71 was verified manually in the mission).
 
 ### 2.6 i18n tests
@@ -115,7 +121,7 @@ The runner discovers `supabase/tests/*_test.sql` (18 files) and for **each suite
 4. **No E2E for Arabic locale** (all specs run the default locale); no mobile E2E except dashboard-mobile + the Pixel 7 project in the default lane.
 5. **Migration/rollback tests:** no dedicated migration test file; rollback verification is manual. Migration 36 legacy backfill and migration 42 courier schema have no targeted test beyond the full-chain apply.
 6. **Security:** no dependency audit (`npm audit` not in CI), no secret scan in CI, no SAST; the security-headers lane is the only automated security gate.
-7. **Concurrency runners and C1 rehearsal are not in CI** — scripts only; a regression in `mark_settlement_paid` atomicity would not be caught by a PR check.
+7. **Concurrency runners are not in CI, and the C1 rehearsal driver is retired** — the runners are scripts only, so a regression in `mark_settlement_paid` atomicity would not be caught by a PR check; `rehearse-c1.sh` now exits 2 pending guard integration.
 
 ## 7. Findings & recommendations (for the roadmap)
 
@@ -125,7 +131,7 @@ The runner discovers `supabase/tests/*_test.sql` (18 files) and for **each suite
 | T-02 | Default + admin Playwright lanes do not run in CI; only security-headers does | Medium | Add a CI job for the default lane (loopback stub where possible) and, if a local-Supabase service is feasible in CI, the admin lane; at minimum run `--list` in CI to catch spec drift. |
 | T-03 | `dashboard-mobile.spec.ts` signs in per test against a 10-login/account quota | Low–Medium | Share one authenticated session per role via Playwright storage-state fixture instead of logging in per test. |
 | T-04 | No coverage config or thresholds | Low–Medium | Enable Vitest coverage (v8) with a modest threshold and fail CI below it. |
-| T-05 | RLS/concurrency/C1 scripts not in CI | Low–Medium | Add the two concurrency runners and `rehearse-c1.sh` (disposable-DB guard already exists) to the `rls` CI job. Note: C1 itself is dead on hosted — the rehearsal's value is now as a regression guard for the correction pattern, not as a prelude to running C1. |
+| T-05 | Concurrency runners not in CI; C1 rehearsal driver retired | Low–Medium | Add the two concurrency runners to the `rls` CI job. Do not re-enable `rehearse-c1.sh`: it exits 2, and C1 itself is dead on hosted. |
 | T-06 | Default E2E lane reads `.env.local` and the owner's points at hosted production; read-only guard is browser-route-level only | Medium | Make the default lane refuse to start when `NEXT_PUBLIC_SUPABASE_URL` is non-local (like the admin lane's explicit local override). |
 | T-07 | No `npm audit` / secret scan / SAST in CI | Low | Add `npm audit --audit-level=high` (or OSV) and a secret scan (e.g. gitleaks) to CI. |
 | T-08 | No Arabic/RTL, a11y, performance, or visual tests | Low (pre-launch) | Add at least one Arabic-locale smoke spec and an a11y spot-check before public launch. |

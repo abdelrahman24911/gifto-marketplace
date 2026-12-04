@@ -23,6 +23,8 @@ or 1–27) cannot live in the chain.
 1. Apply migrations 1–35 (or 1–27 — C1 guards the migration-30
    tables, so it works at either state).
 2. Rehearse first: `scripts/rehearse-c1.sh` (disposable database only).
+   **Retired 2026-12-04:** the driver now exits 2 pending rehearsal-guard
+   integration; do not execute C1 until a guarded replacement exists.
 3. Capture the pre-update snapshot (the script's snapshot SELECT) to
    an access-controlled ops location, checksummed, with operator /
    approver / timestamp / database project ref / SQL revision logged.
@@ -33,7 +35,8 @@ or 1–27) cannot live in the chain.
 
 - D-11: no-transfer premise + approval to run the correction.
 - Verified backup / PITR restore path before running.
-- Staging rehearsal passed (see `scripts/rehearse-c1.sh` output).
+- Staging rehearsal passed (historical `scripts/rehearse-c1.sh` output; the
+  driver is now retired and exits 2).
 
 ### Never
 

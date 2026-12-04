@@ -194,8 +194,9 @@ they are the reason the production project still needs the
       (owner decision, 2026-11-23) — do not delete orders.
 2. [ ] Decide the C1 correction for the two synthetic paid
       settlements (`supabase/corrections/`): execute only with the
-      owner's explicit go-ahead, rehearsed first
-      (`scripts/rehearse-c1.sh`).
+      owner's explicit go-ahead. The old rehearsal driver
+      (`scripts/rehearse-c1.sh`) is retired (exits 2); do not execute
+      C1 until a guarded replacement rehearsal exists.
 3. [ ] Run `npm run cleanup:demo` against the production project
       with the explicit opt-in (it removes demo vendors, products,
       images and `@demo.gifto.example` accounts; it never touches

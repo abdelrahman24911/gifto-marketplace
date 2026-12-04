@@ -54,7 +54,7 @@ The other two settlements on hosted: open (269,250, Cairo Cocoa & Confections, 6
 
 ## 5. C1 — selected, rehearsed, and dead on hosted
 
-The C1 package (`supabase/corrections/` + `scripts/rehearse-c1.sh`) is complete, safe, and idempotent **on paper and on disposable data**: single transaction, repeatable read, advisory lock, strict pre/postconditions. The rehearsal was re-run in this audit on a disposable DB: **ALL CHECKS PASSED** (migrations 1–27 + fixtures, C1 applies, C1 re-run is a no-op, migrations 36–67 clean, negative/rollback/empty variants pass).
+The C1 package (`supabase/corrections/` + `scripts/rehearse-c1.sh`) is complete, safe, and idempotent **on paper and on disposable data**: single transaction, repeatable read, advisory lock, strict pre/postconditions. The rehearsal was re-run in this audit on a disposable DB: **ALL CHECKS PASSED** (migrations 1–27 + fixtures, C1 applies, C1 re-run is a no-op, migrations 36–67 clean, negative/rollback/empty variants pass). **Update 2026-12-04:** the rehearsal driver now exits 2 pending guard integration; the historical result stands, but do not run the command.
 
 **But C1 cannot run against hosted.** Its own pre-36 guard trips because `settlements_payout_proof_matches` exists and `transfer_reference` exists — the backfill already supplied proof, so C1's precondition ("paid rows without proof") is false. The C1 rollback is equally invalid. C1 was never run against production, and it never will be in its current form.
 

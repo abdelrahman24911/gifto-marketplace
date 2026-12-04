@@ -24,6 +24,9 @@
 #   G. Skip path: no targets at all -> NOTICE, no-op, exit 0.
 set -euo pipefail
 
+echo "rehearse-c1: retired pending rehearsal-guard integration; refusing to run." >&2
+exit 2
+
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export PGHOST="${PGHOST:-localhost}"
 export PGPORT="${PGPORT:-5432}"
