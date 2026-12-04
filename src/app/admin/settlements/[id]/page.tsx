@@ -150,6 +150,13 @@ export default async function SettlementDetailPage({
   if (settlementError || !settlementData) notFound();
 
   const row = settlementData as unknown as SettlementDetailRow;
+  const { data: codBalance } = await supabase
+    .from("vendor_cod_balances")
+    .select(
+      "expected_cash_minor, collected_cash_minor, uncollected_cash_minor, commission_remitted_minor, cash_held_minor",
+    )
+    .eq("vendor_id", row.vendor_id)
+    .maybeSingle();
   const settlement: SettlementRecord = {
     id: row.id,
     vendor_id: row.vendor_id,
@@ -415,6 +422,42 @@ export default async function SettlementDetailPage({
           ]}
         />
       </div>
+
+      {codBalance ? (
+        <section className="mt-4 rounded-xl border border-line bg-paper-soft px-4 py-4">
+          <h2 className="text-[0.68rem] font-semibold uppercase tracking-[0.14em] text-ink-mute">
+            COD cash position
+          </h2>
+          <dl className="mt-3 grid grid-cols-2 gap-3 text-sm lg:grid-cols-4">
+            <div>
+              <dt className="text-xs text-ink-mute">Collected cash</dt>
+              <dd className="mt-0.5 font-medium tabular-nums text-ink">
+                {formatEgp(codBalance.collected_cash_minor)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-mute">Still to collect</dt>
+              <dd className="mt-0.5 font-medium tabular-nums text-ink">
+                {formatEgp(codBalance.uncollected_cash_minor)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-mute">
+                Commission remitted (paid batches)
+              </dt>
+              <dd className="mt-0.5 font-medium tabular-nums text-ink">
+                {formatEgp(codBalance.commission_remitted_minor)}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-ink-mute">Cash held</dt>
+              <dd className="mt-0.5 font-medium tabular-nums text-ink">
+                {formatEgp(codBalance.cash_held_minor)}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      ) : null}
 
       <section className="mt-6 grid gap-4 sm:grid-cols-2">
         <div className="rounded-xl border border-line bg-paper-soft p-4 text-sm">

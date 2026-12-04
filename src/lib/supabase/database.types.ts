@@ -34,6 +34,9 @@
  * UX Batch 1: wishlists, saved_addresses; orders gift_wrap, gift_message,
  *       preferred_delivery_date, delivery_time_note; gift parameters on the
  *       price-check checkout RPCs.
+ * P0-67: demo containment switch (app_settings, demo_orders_allowed).
+ * B-03: COD cash ledger (cod_collections, vendor_cod_balances,
+ *       vendor_cod_remittances, vendor_cod_reconciliation).
  *
  * Regenerate from the live database once the Gifto project exists:
  *   supabase gen types typescript --project-id <ref> > src/lib/supabase/database.types.ts
@@ -67,6 +70,11 @@ export type TagSuggestionStatus = "pending" | "approved" | "rejected";
 export type OrderStatusActorRole = "customer" | "vendor" | "admin" | "system";
 export type RefundCaseStatus = "open" | "approved" | "rejected" | "cancelled";
 export type RefundCaseSource = "customer" | "guest" | "admin";
+export type VendorInvitationStatus =
+  | "pending"
+  | "accepted"
+  | "revoked"
+  | "expired";
 
 /** The Storage bucket reserved for catalog media (upload arrives later). */
 export const PRODUCT_IMAGES_BUCKET = "product-images";
@@ -80,6 +88,24 @@ export const OCCASION_IMAGES_BUCKET = "occasion-images";
 export type Database = {
   public: {
     Tables: {
+      app_settings: {
+        Row: {
+          key: string;
+          value: Json;
+          updated_at: string;
+        };
+        Insert: {
+          key: string;
+          value: Json;
+          updated_at?: string;
+        };
+        Update: {
+          key?: string;
+          value?: Json;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       profiles: {
         Row: {
           id: string;
@@ -130,6 +156,7 @@ export type Database = {
           prep_time_min_days: number | null;
           prep_time_max_days: number | null;
           is_accepting_orders: boolean;
+          is_demo: boolean;
           created_at: string;
           updated_at: string;
         };
@@ -152,6 +179,7 @@ export type Database = {
           prep_time_min_days?: number | null;
           prep_time_max_days?: number | null;
           is_accepting_orders?: boolean;
+          is_demo?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -174,6 +202,7 @@ export type Database = {
           prep_time_min_days?: number | null;
           prep_time_max_days?: number | null;
           is_accepting_orders?: boolean;
+          is_demo?: boolean;
           created_at?: string;
           updated_at?: string;
         };
@@ -215,6 +244,73 @@ export type Database = {
           {
             foreignKeyName: "vendor_members_profile_id_fkey";
             columns: ["profile_id"];
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+            isOneToOne: false;
+          },
+        ];
+      };
+      vendor_invitations: {
+        Row: {
+          id: string;
+          vendor_id: string;
+          email: string;
+          role: VendorRole;
+          status: VendorInvitationStatus;
+          invited_by: string | null;
+          auth_user_id: string | null;
+          created_at: string;
+          expires_at: string;
+          accepted_at: string | null;
+          accepted_by: string | null;
+          revoked_at: string | null;
+        };
+        Insert: {
+          id?: string;
+          vendor_id: string;
+          email: string;
+          role: VendorRole;
+          status?: VendorInvitationStatus;
+          invited_by?: string | null;
+          auth_user_id?: string | null;
+          created_at?: string;
+          expires_at?: string;
+          accepted_at?: string | null;
+          accepted_by?: string | null;
+          revoked_at?: string | null;
+        };
+        Update: {
+          id?: string;
+          vendor_id?: string;
+          email?: string;
+          role?: VendorRole;
+          status?: VendorInvitationStatus;
+          invited_by?: string | null;
+          auth_user_id?: string | null;
+          created_at?: string;
+          expires_at?: string;
+          accepted_at?: string | null;
+          accepted_by?: string | null;
+          revoked_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "vendor_invitations_vendor_id_fkey";
+            columns: ["vendor_id"];
+            referencedRelation: "vendors";
+            referencedColumns: ["id"];
+            isOneToOne: false;
+          },
+          {
+            foreignKeyName: "vendor_invitations_invited_by_fkey";
+            columns: ["invited_by"];
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+            isOneToOne: false;
+          },
+          {
+            foreignKeyName: "vendor_invitations_accepted_by_fkey";
+            columns: ["accepted_by"];
             referencedRelation: "profiles";
             referencedColumns: ["id"];
             isOneToOne: false;
@@ -396,6 +492,9 @@ export type Database = {
           subject: string;
           body: string;
           status: SupportRequestStatus;
+          admin_reply: string | null;
+          replied_at: string | null;
+          replied_by: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -407,6 +506,9 @@ export type Database = {
           subject: string;
           body: string;
           status?: SupportRequestStatus;
+          admin_reply?: string | null;
+          replied_at?: string | null;
+          replied_by?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -418,6 +520,9 @@ export type Database = {
           subject?: string;
           body?: string;
           status?: SupportRequestStatus;
+          admin_reply?: string | null;
+          replied_at?: string | null;
+          replied_by?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -1248,6 +1353,70 @@ export type Database = {
           {
             foreignKeyName: "refund_cases_resolved_by_fkey";
             columns: ["resolved_by"];
+            isOneToOne: false;
+            referencedRelation: "profiles";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
+      cod_collections: {
+        Row: {
+          id: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          currency: string;
+          expected_minor: number;
+          collected_minor: number | null;
+          collected_at: string | null;
+          recorded_by: string | null;
+          note: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          currency?: string;
+          expected_minor: number;
+          collected_minor?: number | null;
+          collected_at?: string | null;
+          recorded_by?: string | null;
+          note?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          order_vendor_id?: string;
+          vendor_id?: string;
+          currency?: string;
+          expected_minor?: number;
+          collected_minor?: number | null;
+          collected_at?: string | null;
+          recorded_by?: string | null;
+          note?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "cod_collections_order_vendor_id_fkey";
+            columns: ["order_vendor_id"];
+            isOneToOne: true;
+            referencedRelation: "order_vendors";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "cod_collections_vendor_id_fkey";
+            columns: ["vendor_id"];
+            isOneToOne: false;
+            referencedRelation: "vendors";
+            referencedColumns: ["id"];
+          },
+          {
+            foreignKeyName: "cod_collections_recorded_by_fkey";
+            columns: ["recorded_by"];
             isOneToOne: false;
             referencedRelation: "profiles";
             referencedColumns: ["id"];
@@ -2085,8 +2254,105 @@ export type Database = {
         };
         Relationships: [];
       };
+      vendor_order_summaries: {
+        Row: {
+          id: string;
+          public_reference: string | null;
+          recipient_name: string;
+          contact_phone: string;
+          address_line: string;
+          city: string;
+          governorate: string;
+          notes: string | null;
+          gift_wrap: boolean;
+          gift_message: string | null;
+          preferred_delivery_date: string | null;
+          delivery_time_note: string | null;
+          created_at: string;
+        };
+        Relationships: [];
+      };
+      vendor_order_details: {
+        Row: {
+          id: string;
+          public_reference: string | null;
+          recipient_name: string;
+          contact_phone: string;
+          contact_email: string | null;
+          address_line: string;
+          city: string;
+          governorate: string;
+          notes: string | null;
+          gift_wrap: boolean;
+          gift_message: string | null;
+          preferred_delivery_date: string | null;
+          delivery_time_note: string | null;
+          created_at: string;
+        };
+        Relationships: [];
+      };
+      vendor_cod_remittances: {
+        Row: {
+          settlement_id: string;
+          vendor_id: string;
+          amount_minor: number;
+          paid_amount_minor: number | null;
+          transfer_method: string | null;
+          transfer_reference: string | null;
+          proof_note: string | null;
+          remitted_at: string | null;
+        };
+        Relationships: [];
+      };
+      vendor_cod_balances: {
+        Row: {
+          vendor_id: string;
+          vendor_name: string;
+          cash_records: number;
+          expected_cash_minor: number;
+          collected_cash_minor: number;
+          uncollected_cash_minor: number;
+          commission_remitted_minor: number;
+          cash_held_minor: number;
+        };
+        Relationships: [];
+      };
+      vendor_cod_reconciliation: {
+        Row: {
+          id: string;
+          order_vendor_id: string;
+          vendor_id: string;
+          order_id: string;
+          public_reference: string | null;
+          currency: string;
+          expected_minor: number;
+          collected_minor: number | null;
+          uncollected_minor: number;
+          collected_at: string | null;
+          note: string | null;
+          commission_entry_id: string | null;
+          commission_minor: number | null;
+          settlement_id: string | null;
+          settlement_status: SettlementStatus | null;
+          settlement_paid_at: string | null;
+        };
+        Relationships: [];
+      };
     };
     Functions: {
+      record_cod_collection: {
+        Args: {
+          p_order_vendor_id: string;
+          p_amount_minor: number;
+          p_collected_at?: string;
+          p_note?: string | null;
+        };
+        Returns: string;
+      };
+      search_vendor_orders: {
+        Args: { p_vendor_id: string; p_term: string };
+        Returns: string[];
+      };
       vendor_working_hours_valid: {
         Args: { p_hours: Json };
         Returns: boolean;
@@ -2337,6 +2603,22 @@ export type Database = {
           role: VendorRole;
           created_at: string;
         }[];
+      };
+      list_my_vendor_invitations: {
+        Args: Record<string, never>;
+        Returns: {
+          id: string;
+          vendor_id: string;
+          vendor_name: string;
+          vendor_slug: string;
+          role: VendorRole;
+          created_at: string;
+          expires_at: string;
+        }[];
+      };
+      accept_vendor_invitation: {
+        Args: { p_invitation_id: string };
+        Returns: string;
       };
       create_settlement: {
         Args: { p_vendor_id: string; p_note?: string | null };

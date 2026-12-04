@@ -264,7 +264,8 @@ begin
 end $$;
 
 -- ---------------------------------------------------------------------------
--- TEST 12B: active owners may edit the profile and manage the roster
+-- TEST 12B: active owners may edit the profile; direct roster inserts are
+-- invite-only (migration 74).
 -- ---------------------------------------------------------------------------
 do $$
 declare n int;
@@ -274,12 +275,19 @@ begin
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST 12B FAILED: updated % vendors', n; end if;
 
-  insert into public.vendor_members (vendor_id, profile_id, role)
-  values ('d0000000-0000-0000-0000-000000000004',
-          'b0000000-0000-0000-0000-000000000002', 'staff');
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'TEST 12B FAILED: inserted % members', n; end if;
-  raise notice 'TEST 12B PASSED: active owner profile/roster writes allowed';
+  begin
+    insert into public.vendor_members (vendor_id, profile_id, role)
+    values ('d0000000-0000-0000-0000-000000000004',
+            'b0000000-0000-0000-0000-000000000002', 'staff');
+    raise exception 'TEST 12B FAILED: owner inserted a member directly';
+  exception when insufficient_privilege then
+    null;
+  end;
+  select count(*) into n from public.vendor_members
+    where vendor_id = 'd0000000-0000-0000-0000-000000000004'
+      and profile_id = 'b0000000-0000-0000-0000-000000000002';
+  if n <> 0 then raise exception 'TEST 12B FAILED: membership count=%', n; end if;
+  raise notice 'TEST 12B PASSED: active owner edits profile; direct roster insert denied';
 end $$;
 
 set request.jwt.claim.sub = 'c0000000-0000-0000-0000-000000000003';

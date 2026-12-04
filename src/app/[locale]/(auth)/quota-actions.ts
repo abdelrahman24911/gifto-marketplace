@@ -2,12 +2,16 @@
 
 import { redirect } from "next/navigation";
 
-import { getSafeAuthPath } from "@/lib/auth-redirect";
+import { getAuthCallbackUrl, getSafeAuthPath } from "@/lib/auth-redirect";
 import { checkAuthQuota } from "@/lib/rate-limit";
 import { createClient } from "@/lib/supabase/server";
 
 export type AuthQuotaGate = { limited: boolean; message?: string };
 export type SignInState = { error: string } | null;
+export type SignUpState =
+  | { status: "error"; error: string }
+  | { status: "confirm"; message: string }
+  | { status: "signed-in"; redirectTo: string };
 
 /**
  * App-flow quota gate for login (P1-12, H-12).
@@ -34,6 +38,70 @@ export async function checkSignupQuota(): Promise<AuthQuotaGate> {
   return quota.limited
     ? { limited: true, message: quota.message ?? "Please wait and try again." }
     : { limited: false };
+}
+
+/**
+ * Creates the account through the server client so the signup quota is checked
+ * before Supabase Auth is called and any session cookies are committed on the
+ * server. The browser never talks to Supabase Auth for signup (P1-12).
+ */
+export async function signUpAccount(
+  email: string,
+  password: string,
+  fullName: string,
+  requestedNext?: string | null,
+): Promise<SignUpState> {
+  const normalizedEmail = email.trim().toLowerCase();
+  const quota = await checkAuthQuota("signup");
+  if (quota.limited) {
+    return {
+      status: "error",
+      error: quota.message ?? "Please wait and try again.",
+    };
+  }
+
+  let emailRedirectTo: string;
+  try {
+    emailRedirectTo = getAuthCallbackUrl(getSafeAuthPath(requestedNext));
+  } catch {
+    return {
+      status: "error",
+      error: "Account creation is temporarily unavailable. Please try again.",
+    };
+  }
+
+  try {
+    const supabase = await createClient();
+    const { data, error } = await supabase.auth.signUp({
+      email: normalizedEmail,
+      password,
+      options: {
+        data: { full_name: fullName.trim() },
+        emailRedirectTo,
+      },
+    });
+
+    if (error) {
+      return { status: "error", error: error.message };
+    }
+
+    if (data.session) {
+      return {
+        status: "signed-in",
+        redirectTo: getSafeAuthPath(requestedNext),
+      };
+    }
+
+    return {
+      status: "confirm",
+      message: "Check your email to confirm your account, then sign in.",
+    };
+  } catch {
+    return {
+      status: "error",
+      error: "Something went wrong. Please try again.",
+    };
+  }
 }
 
 /**

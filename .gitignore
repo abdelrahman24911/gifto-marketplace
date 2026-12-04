@@ -40,6 +40,11 @@ yarn-error.log*
 .env*
 !.env.example
 
+# backup secrets and key-recovery files
+*.dpapi
+*backup-key-recovery*.json
+*.gifto-recovery.json
+
 # vercel
 .vercel
 

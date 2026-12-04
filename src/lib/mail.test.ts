@@ -26,16 +26,20 @@ import {
   enqueueMailOutbox,
   getMailConfig,
   guestOrderRecoveryEmail,
+  orderPlacedAdminEmail,
   orderPlacedCustomerEmail,
   orderPlacedVendorEmail,
   orderStatusEmail,
   passwordResetEmail,
   processMailOutbox,
+  notifyOrderPlaced,
   refundCaseResolvedEmail,
   requeueMailOutbox,
   sendMail,
-  vendorStaffAddedEmail,
+  type OrderMailDetails,
+  type OrderMailVendor,
   vendorStaffInviteEmail,
+  vendorStaffPendingInviteEmail,
 } from "./mail";
 
 describe("getMailConfig", () => {
@@ -204,31 +208,112 @@ describe("customerOrderUrl", () => {
   });
 });
 
+const sampleVendor: OrderMailVendor = {
+  id: "suborder-1",
+  vendorId: "vendor-1",
+  vendorName: "Flower Shop",
+  dashboardUrl:
+    "https://gifto.example/vendor/orders/suborder-1?vendor=vendor-1",
+  subtotalMinor: 50000,
+  deliveryFeeMinor: 2000,
+  items: [
+    {
+      name: "Roses",
+      quantity: 2,
+      unitPriceMinor: 25000,
+      lineTotalMinor: 50000,
+    },
+  ],
+};
+
+function sampleOrderDetails(
+  overrides: Partial<OrderMailDetails> = {},
+): OrderMailDetails {
+  return {
+    reference: "GFT-ABCDEF123456",
+    orderUrl: "https://gifto.example/orders/123",
+    adminUrl: "https://gifto.example/admin/orders/order-1",
+    subtotalMinor: 50000,
+    deliveryFeeMinor: 2000,
+    totalMinor: 52000,
+    recipientName: "Mona",
+    contactPhone: "01000000000",
+    contactEmail: "mona@example.com",
+    addressLine: "12 Nile Street",
+    city: "Alexandria",
+    governorate: "Alexandria",
+    notes: "Call before delivery",
+    giftWrap: true,
+    giftMessage: "Happy birthday",
+    preferredDeliveryDate: "2026-12-01",
+    deliveryTimeNote: "After 5pm",
+    vendors: [sampleVendor],
+    ...overrides,
+  };
+}
+
 describe("mail templates", () => {
-  it("formats the customer order email in EGP and includes the order link", () => {
-    const message = orderPlacedCustomerEmail({
-      reference: "GFT-ABCDEF123456",
-      totalMinor: 17500,
-      orderUrl: "https://gifto.example/orders/123",
-    });
+  it("formats the customer order email with items and delivery details", () => {
+    const message = orderPlacedCustomerEmail(sampleOrderDetails());
     expect(message.subject).toContain("GFT-ABCDEF123456");
-    expect(message.text).toContain("EGP 175.00");
+    expect(message.text).toContain("Roses x 2 - EGP 500.00");
+    expect(message.text).toContain("EGP 520.00");
     expect(message.text).toContain("https://gifto.example/orders/123");
+    expect(message.text).toContain("12 Nile Street");
+    expect(message.text).toContain("Happy birthday");
     expect(message.text).toContain("cash on delivery");
   });
 
-  it("formats the vendor order email with the shop subtotal", () => {
-    const message = orderPlacedVendorEmail({
-      vendorName: "Flower Shop",
-      reference: "GFT-ABCDEF123456",
-      subtotalMinor: 25000,
-      itemCount: 2,
-      recipientName: "Mona",
-      contactPhone: "01000000000",
-    });
+  it("formats the vendor order email with only that shop's details", () => {
+    const message = orderPlacedVendorEmail(
+      sampleOrderDetails(),
+      sampleVendor,
+    );
     expect(message.subject).toContain("Flower Shop");
-    expect(message.text).toContain("EGP 250.00");
-    expect(message.text).toContain("2 items");
+    expect(message.text).toContain("Roses x 2 - EGP 500.00");
+    expect(message.text).toContain("Shop subtotal: EGP 500.00");
+    expect(message.text).toContain("12 Nile Street");
+    expect(message.text).toContain(
+      "https://gifto.example/vendor/orders/suborder-1?vendor=vendor-1",
+    );
+  });
+
+  it("formats the admin order email with customer and shop details", () => {
+    const message = orderPlacedAdminEmail(sampleOrderDetails());
+    expect(message.subject).toContain("New Gifto order");
+    expect(message.text).toContain("Mona");
+    expect(message.text).toContain("Roses x 2 - EGP 500.00");
+    expect(message.text).toContain("EGP 520.00");
+    expect(message.text).toContain(
+      "https://gifto.example/admin/orders/order-1",
+    );
+  });
+
+  it("does not leak another shop's items into a vendor email", () => {
+    const otherVendor: OrderMailVendor = {
+      id: "suborder-2",
+      vendorId: "vendor-2",
+      vendorName: "Chocolate Shop",
+      dashboardUrl:
+        "https://gifto.example/vendor/orders/suborder-2?vendor=vendor-2",
+      subtotalMinor: 10000,
+      deliveryFeeMinor: 0,
+      items: [
+        {
+          name: "Truffles",
+          quantity: 1,
+          unitPriceMinor: 10000,
+          lineTotalMinor: 10000,
+        },
+      ],
+    };
+    const details = sampleOrderDetails({
+      vendors: [sampleVendor, otherVendor],
+    });
+    const vendorMessage = orderPlacedVendorEmail(details, sampleVendor);
+    expect(vendorMessage.text).not.toContain("Chocolate Shop");
+    expect(vendorMessage.text).not.toContain("Truffles");
+    expect(orderPlacedCustomerEmail(details).text).toContain("Chocolate Shop");
   });
 
   it("labels the status change in plain language", () => {
@@ -283,7 +368,7 @@ describe("mail templates", () => {
     expect(message.text).toContain("expires after one hour");
   });
 
-  it("invites staff with the shop, role and a single-use link", () => {
+  it("invites staff to set a password before accepting", () => {
     const message = vendorStaffInviteEmail({
       shopName: "Flower Shop",
       role: "manager",
@@ -295,16 +380,22 @@ describe("mail templates", () => {
       "https://gifto.example/auth/accept-invite?code=abc",
     );
     expect(message.text).toContain("expires after 24 hours");
+    expect(message.text).toContain("No access is granted until you accept");
   });
 
-  it("tells an existing account they were added, with no link to leak", () => {
-    const message = vendorStaffAddedEmail({
+  it("points an existing account at the invitations page", () => {
+    const message = vendorStaffPendingInviteEmail({
       shopName: "Flower Shop",
       role: "staff",
+      invitationsUrl: "https://gifto.example/account/invitations",
     });
     expect(message.text).toContain("Flower Shop");
     expect(message.text).toContain("as staff");
-    expect(message.text).not.toMatch(/https?:\/\//);
+    expect(message.text).toContain(
+      "https://gifto.example/account/invitations",
+    );
+    expect(message.text).toContain("No access is granted until you accept");
+    expect(message.text).not.toContain("code=");
   });
 });
 
@@ -372,14 +463,7 @@ describe("sendMail over real SMTP to a local sink", () => {
 
     try {
       const result = await sendMail({
-        ...orderPlacedVendorEmail({
-          vendorName: "Flower Shop",
-          reference: "GFT-ABCDEF123456",
-          subtotalMinor: 25000,
-          itemCount: 2,
-          recipientName: "Mona",
-          contactPhone: "01000000000",
-        }),
+        ...orderPlacedVendorEmail(sampleOrderDetails(), sampleVendor),
         to: "shop@example.com",
       });
       expect(result.sent).toBe(true);
@@ -860,5 +944,414 @@ describe("mail outbox", () => {
     expect(rows[0].attempts).toBe(1);
     expect(rows[0].last_error).toBe("connection refused");
     expect(rows[0].first_error).toBe("SMTP is not configured");
+  });
+});
+
+/**
+ * Automatic retry worker (Phase 2, item 1): the cron route calls
+ * processMailOutbox, so the worker must enforce the existing caps and
+ * the demo/unconfigured refusals on every run. These tests pin the
+ * behaviours the route relies on.
+ */
+describe("automatic mail-outbox retry worker", () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+  function makeRow(overrides: Partial<OutboxRow> = {}): OutboxRow {
+    return {
+      id: "row-1",
+      kind: "order_status",
+      to_email: "customer@example.com",
+      subject: "Your order shipped",
+      body_text: "Hi",
+      body_html: null,
+      attempts: 0,
+      status: "pending",
+      requeue_count: 0,
+      first_error: null,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    serviceState.client = null;
+    errorSpy.mockClear();
+  });
+
+  afterEach(() => {
+    serviceState.client = null;
+    errorSpy.mockClear();
+  });
+
+  it("delivers a row on a successful retry after an earlier failure", async () => {
+    const rows = [
+      makeRow({
+        attempts: 1,
+        last_error: "connection refused",
+        first_error: "connection refused",
+      }),
+    ];
+    const fake = makeOutboxFake(rows);
+    serviceState.client = fake;
+    const transport = {
+      sendMail: vi.fn(async () => ({ messageId: "ok" })),
+    };
+
+    const outcome = await processMailOutbox({ transport: transport as never });
+
+    expect(outcome).toEqual({ sent: 1, failed: 0, remaining: 0 });
+    expect(transport.sendMail).toHaveBeenCalledTimes(1);
+    expect(rows[0].status).toBe("sent");
+    expect(rows[0].attempts).toBe(2);
+    // The original failure stays answerable after a successful retry.
+    expect(rows[0].first_error).toBe("connection refused");
+  });
+
+  it("does not send a pending row that already reached the 5-attempt cap", async () => {
+    const rows = [makeRow({ attempts: 5 })];
+    const fake = makeOutboxFake(rows);
+    serviceState.client = fake;
+    const transport = {
+      sendMail: vi.fn(async () => ({ messageId: "ok" })),
+    };
+
+    const outcome = await processMailOutbox({ transport: transport as never });
+
+    expect(outcome).toEqual({ sent: 0, failed: 1, remaining: 0 });
+    expect(transport.sendMail).not.toHaveBeenCalled();
+    expect(rows[0].status).toBe("failed");
+    expect(rows[0].attempts).toBe(5);
+    expect(rows[0].last_error).toBe("retry limit reached");
+  });
+
+  it("terminal-fails a row after exactly 5 failed attempts and never retries it again", async () => {
+    const rows = [makeRow()];
+    const fake = makeOutboxFake(rows);
+    serviceState.client = fake;
+    const transport = {
+      sendMail: vi.fn(async () => {
+        throw new Error("connection refused");
+      }),
+    };
+
+    for (let run = 1; run <= 5; run += 1) {
+      const outcome = await processMailOutbox({
+        transport: transport as never,
+      });
+      expect(outcome.sent).toBe(0);
+      expect(outcome.failed).toBe(1);
+      expect(rows[0].attempts).toBe(run);
+    }
+
+    expect(rows[0].status).toBe("failed");
+    expect(rows[0].attempts).toBe(5);
+    expect(rows[0].first_error).toBe("connection refused");
+    expect(transport.sendMail).toHaveBeenCalledTimes(5);
+
+    // A sixth automatic run must not touch the terminal row. Requeueing
+    // is an explicit admin action, capped at MAIL_OUTBOX_MAX_REQUEUES.
+    const after = await processMailOutbox({
+      transport: transport as never,
+    });
+    expect(after).toEqual({ sent: 0, failed: 0, remaining: 0 });
+    expect(transport.sendMail).toHaveBeenCalledTimes(5);
+    expect(rows[0].status).toBe("failed");
+  });
+
+  it("never requeues or retries a terminally failed row automatically", async () => {
+    const rows = [
+      makeRow({
+        status: "failed",
+        attempts: 5,
+        last_error: "connection refused",
+        first_error: "connection refused",
+        requeue_count: 0,
+      }),
+    ];
+    const fake = makeOutboxFake(rows);
+    serviceState.client = fake;
+    const transport = {
+      sendMail: vi.fn(async () => ({ messageId: "ok" })),
+    };
+
+    const outcome = await processMailOutbox({ transport: transport as never });
+
+    expect(outcome).toEqual({ sent: 0, failed: 0, remaining: 0 });
+    expect(transport.sendMail).not.toHaveBeenCalled();
+    expect(rows[0].status).toBe("failed");
+    expect(rows[0].requeue_count).toBe(0);
+    expect(fake.updates).toHaveLength(0);
+  });
+});
+
+/**
+ * Demo-environment mail boundary (P5): a demo deployment must never
+ * send a real email to a real customer, even when SMTP is configured
+ * and a transport is available. Only an explicit
+ * GIFTO_DEMO_ALLOW_EMAIL=true opt-in lifts the block.
+ */
+describe("demo environment mail guard", () => {
+  const originalEnv = { ...process.env };
+  // Installed per test (not at describe level): an earlier describe's
+  // per-test mockRestore() detaches a describe-level console.error spy.
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    serviceState.client = null;
+    delete process.env.GIFTO_ENVIRONMENT;
+    delete process.env.GIFTO_DEMO_ALLOW_EMAIL;
+    workingTransport.sendMail.mockClear();
+  });
+
+  afterEach(() => {
+    errorSpy.mockRestore();
+    serviceState.client = null;
+    delete process.env.GIFTO_ENVIRONMENT;
+    delete process.env.GIFTO_DEMO_ALLOW_EMAIL;
+    Object.assign(process.env, originalEnv);
+  });
+
+  const workingTransport = {
+    sendMail: vi.fn(async () => ({ messageId: "abc" })),
+  };
+
+  it("refuses a send in a demo environment even with a working transport", async () => {
+    process.env.GIFTO_ENVIRONMENT = "demo";
+    const result = await sendMail(
+      { to: "customer@example.com", subject: "Test", text: "hello" },
+      { transport: workingTransport as never },
+    );
+    expect(result).toEqual({ sent: false, skipped: "demo-environment" });
+    expect(workingTransport.sendMail).not.toHaveBeenCalled();
+    const logged = errorSpy.mock.calls.flat().join(" ");
+    expect(logged).toContain("demo environment");
+    expect(logged).not.toContain("customer@example.com");
+  });
+
+  it("sends in a demo environment only with the explicit opt-in", async () => {
+    process.env.GIFTO_ENVIRONMENT = "demo";
+    process.env.GIFTO_DEMO_ALLOW_EMAIL = "true";
+    const result = await sendMail(
+      { to: "customer@example.com", subject: "Test", text: "hello" },
+      { transport: workingTransport as never },
+    );
+    expect(result).toEqual({ sent: true, messageId: "abc" });
+    expect(workingTransport.sendMail).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not block sends outside a demo environment", async () => {
+    process.env.GIFTO_ENVIRONMENT = "production";
+    const result = await sendMail(
+      { to: "customer@example.com", subject: "Test", text: "hello" },
+      { transport: workingTransport as never },
+    );
+    expect(result.sent).toBe(true);
+  });
+
+  it("enqueues a demo-blocked notification instead of losing it", async () => {
+    process.env.GIFTO_ENVIRONMENT = "demo";
+    const fake = makeOutboxFake([]);
+    serviceState.client = fake;
+    const result = await sendMail(
+      { to: "customer@example.com", subject: "Your order shipped", text: "Hi" },
+      { transport: workingTransport as never, kind: "order_status" },
+    );
+    expect(result).toEqual({ sent: false, skipped: "demo-environment" });
+    expect(fake.inserts).toHaveLength(1);
+    expect(fake.inserts[0]).toMatchObject({
+      kind: "order_status",
+      status: "pending",
+      last_error: "demo environment: sending disabled",
+      first_error: "demo environment: sending disabled",
+    });
+  });
+
+  it("refuses an outbox retry run in a demo environment without touching a row", async () => {
+    process.env.GIFTO_ENVIRONMENT = "demo";
+    const rows: OutboxRow[] = [
+      {
+        id: "row-1",
+        kind: "order_status",
+        to_email: "customer@example.com",
+        subject: "Your order shipped",
+        body_text: "Hi",
+        body_html: null,
+        attempts: 4,
+        status: "pending",
+      },
+    ];
+    const fake = makeOutboxFake(rows);
+    serviceState.client = fake;
+    const outcome = await processMailOutbox({
+      transport: workingTransport as never,
+    });
+    expect(outcome).toEqual({
+      sent: 0,
+      failed: 0,
+      remaining: 1,
+      skipped: "demo-environment",
+    });
+    expect(rows[0].status).toBe("pending");
+    expect(rows[0].attempts).toBe(4);
+    expect(fake.updates).toHaveLength(0);
+  });
+});
+
+describe("notifyOrderPlaced never breaks checkout", () => {
+  const originalEnv = { ...process.env };
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+
+  // Fake service client: fetchOrderForMail reads one order row; the
+  // outbox insert records enqueued notifications.
+  function makeOrderPlacedFake() {
+    const inserts: Record<string, unknown>[] = [];
+    const orderRow = {
+      id: "order-1",
+      user_id: null,
+      public_reference: "GFT-ABCDEF123456",
+      contact_email: "customer@example.com",
+      subtotal_minor: 50000,
+      delivery_fee_minor: 2000,
+      total_minor: 52000,
+      recipient_name: "Test Customer",
+      contact_phone: "+201001234567",
+      address_line: "12 Nile Street",
+      city: "Alexandria",
+      governorate: "Alexandria",
+      notes: "Call before delivery",
+      gift_wrap: true,
+      gift_message: "Happy birthday",
+      preferred_delivery_date: "2026-12-01",
+      delivery_time_note: "After 5pm",
+      order_vendors: [
+        {
+          id: "suborder-1",
+          vendor_id: "vendor-1",
+          subtotal_minor: 50000,
+          delivery_fee_minor: 2000,
+          vendor: { name: "Test Shop", contact_email: "shop@example.com" },
+          order_items: [
+            {
+              product_name: "Roses",
+              quantity: 2,
+              unit_price_minor: 25000,
+              line_total_minor: 50000,
+            },
+          ],
+        },
+      ],
+    };
+    const client = {
+      inserts,
+      from(table: string) {
+        if (table === "orders") {
+          return {
+            select: () => ({
+              eq: () => ({
+                maybeSingle: async () => ({ data: orderRow, error: null }),
+              }),
+            }),
+          };
+        }
+        if (table === "profiles") {
+          return {
+            select: () => ({
+              eq: async () => ({
+                data: [{ email: "platform-admin@example.com" }],
+                error: null,
+              }),
+            }),
+          };
+        }
+        if (table === "mail_outbox") {
+          return {
+            insert: async (row: Record<string, unknown>) => {
+              inserts.push(row);
+              return { error: null };
+            },
+          };
+        }
+        throw new Error(`unexpected table ${table}`);
+      },
+    };
+    return client;
+  }
+
+  beforeEach(() => {
+    errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    serviceState.client = null;
+    delete process.env.GIFTO_ENVIRONMENT;
+    delete process.env.GIFTO_DEMO_ALLOW_EMAIL;
+    delete process.env.MAIL_ADMIN_TO;
+  });
+
+  afterEach(() => {
+    errorSpy.mockRestore();
+    serviceState.client = null;
+    delete process.env.GIFTO_ENVIRONMENT;
+    delete process.env.GIFTO_DEMO_ALLOW_EMAIL;
+    delete process.env.MAIL_ADMIN_TO;
+    Object.assign(process.env, originalEnv);
+  });
+
+  it("resolves (never throws) when the site URL is unusable in production", async () => {
+    // getSiteUrl() throws for a localhost site URL under NODE_ENV=production
+    // — the exact combination a local `next start` run has. The order is
+    // already placed at that point, so the notification must fail soft.
+    (process.env as { NODE_ENV?: string }).NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_SITE_URL = "http://127.0.0.1:3100";
+    const fake = makeOrderPlacedFake();
+    serviceState.client = fake;
+
+    await expect(notifyOrderPlaced("order-1")).resolves.toBeUndefined();
+    expect(fake.inserts).toHaveLength(0);
+    expect(errorSpy.mock.calls.flat().join(" ")).toContain(
+      "order-placed notification failed",
+    );
+  });
+
+  it("enqueues vendor + customer + admin notifications on the happy path", async () => {
+    (process.env as { NODE_ENV?: string }).NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_SITE_URL = "https://gifto.example";
+    process.env.MAIL_ADMIN_TO = "admin@example.com";
+    const fake = makeOrderPlacedFake();
+    serviceState.client = fake;
+
+    await expect(notifyOrderPlaced("order-1")).resolves.toBeUndefined();
+    expect(fake.inserts).toHaveLength(3);
+    expect(fake.inserts.map((row) => row.kind).sort()).toEqual([
+      "order_placed_admin",
+      "order_placed_customer",
+      "order_placed_vendor",
+    ]);
+    const customer = fake.inserts.find(
+      (row) => row.kind === "order_placed_customer",
+    );
+    expect(String(customer?.body_text)).toContain("Roses x 2 - EGP 500.00");
+    const admin = fake.inserts.find((row) => row.kind === "order_placed_admin");
+    expect(String(admin?.body_text)).toContain("12 Nile Street");
+    const vendor = fake.inserts.find(
+      (row) => row.kind === "order_placed_vendor",
+    );
+    expect(String(vendor?.body_text)).toContain("12 Nile Street");
+    expect(String(vendor?.body_text)).not.toContain("customer@example.com");
+    expect(String(vendor?.body_text)).not.toContain("Happy birthday");
+    expect(String(vendor?.body_text)).not.toContain("Call before delivery");
+    expect(String(customer?.body_text)).toContain("customer@example.com");
+    expect(String(customer?.body_text)).toContain("Happy birthday");
+    expect(String(admin?.body_text)).toContain("customer@example.com");
+  });
+
+  it("falls back to platform-admin profiles when MAIL_ADMIN_TO is empty", async () => {
+    (process.env as { NODE_ENV?: string }).NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_SITE_URL = "https://gifto.example";
+    delete process.env.MAIL_ADMIN_TO;
+    const fake = makeOrderPlacedFake();
+    serviceState.client = fake;
+
+    await expect(notifyOrderPlaced("order-1")).resolves.toBeUndefined();
+    expect(
+      fake.inserts.some((row) => row.kind === "order_placed_admin"),
+    ).toBe(true);
   });
 });

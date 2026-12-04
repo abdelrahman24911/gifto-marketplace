@@ -8,6 +8,7 @@ import {
 } from "@/lib/business-time";
 import { fetchAllRows } from "@/lib/fetch-all";
 import { totalsForEntries } from "@/lib/finance";
+import { maskName } from "@/lib/mask-contact";
 import { formatEgp } from "@/lib/money";
 import {
   ORDER_STATUS_LABELS,
@@ -20,6 +21,10 @@ import {
   type AnalyticsSuborder,
 } from "@/lib/vendor-analytics";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  type VendorOrderSummary,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorActionLink,
@@ -56,23 +61,13 @@ type CommissionRow = {
   amount_minor: number;
 };
 
-type OrderSummary =
-  | {
-      public_reference: string | null;
-      recipient_name: string | null;
-    }
-  | {
-      public_reference: string | null;
-      recipient_name: string | null;
-    }[]
-  | null;
-
 type SuborderRow = {
   id: string;
+  order_id: string;
   status: OrderStatus;
   subtotal_minor: number;
   created_at: string;
-  order: OrderSummary;
+  order: VendorOrderSummary | null;
 };
 
 type LowStockRow = {
@@ -93,13 +88,8 @@ type MovementRow = {
     | null;
 };
 
-function orderSummary(order: OrderSummary) {
-  return Array.isArray(order) ? (order[0] ?? null) : order;
-}
-
 function orderRef(row: SuborderRow) {
-  const order = orderSummary(row.order);
-  return order?.public_reference ?? `#${row.id.slice(0, 8)}`;
+  return row.order?.public_reference ?? `#${row.id.slice(0, 8)}`;
 }
 
 function timeAgo(value: string, now: Date) {
@@ -202,9 +192,7 @@ export default async function VendorOverviewPage({
     ),
     supabase
       .from("order_vendors")
-      .select(
-        "id, status, subtotal_minor, created_at, order:orders(public_reference, recipient_name)",
-      )
+      .select("id, order_id, status, subtotal_minor, created_at")
       .eq("vendor_id", access.vendorId)
       .in("status", ATTENTION_STATUSES)
       .order("created_at", { ascending: true })
@@ -213,9 +201,7 @@ export default async function VendorOverviewPage({
       .returns<SuborderRow[]>(),
     supabase
       .from("order_vendors")
-      .select(
-        "id, status, subtotal_minor, created_at, order:orders(public_reference, recipient_name)",
-      )
+      .select("id, order_id, status, subtotal_minor, created_at")
       .eq("vendor_id", access.vendorId)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
@@ -281,6 +267,13 @@ export default async function VendorOverviewPage({
   const actionable = counts.placed + counts.confirmed + counts.shipped;
   const processing = counts.confirmed + counts.shipped;
 
+  const attentionRows = attentionResult.data ?? [];
+  const recentRows = recentResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(supabase, [
+    ...attentionRows.map((row) => row.order_id),
+    ...recentRows.map((row) => row.order_id),
+  ]);
+
   const loadError =
     countsFailed ||
     analyticsResult.failed ||
@@ -288,11 +281,18 @@ export default async function VendorOverviewPage({
     todayResult.failed ||
     attentionResult.error ||
     recentResult.error ||
+    orderSummaries.error ||
     lowStockResult.error ||
     movementsResult.error;
 
-  const attentionOrders = attentionResult.data ?? [];
-  const recentOrders = recentResult.data ?? [];
+  const attentionOrders = attentionRows.map((row) => ({
+    ...row,
+    order: orderSummaries.data.get(row.order_id) ?? null,
+  }));
+  const recentOrders = recentRows.map((row) => ({
+    ...row,
+    order: orderSummaries.data.get(row.order_id) ?? null,
+  }));
   const lowStock = lowStockResult.data ?? [];
   const movements = movementsResult.data ?? [];
 
@@ -470,11 +470,11 @@ export default async function VendorOverviewPage({
           ) : (
             <ul className="mt-4 flex flex-col gap-2">
               {attentionOrders.map((suborder) => {
-                const order = orderSummary(suborder.order);
+                const order = suborder.order;
                 return (
                   <li key={suborder.id}>
                     <Link
-                      href={`/vendor/orders?vendor=${access.vendorId}&status=${suborder.status}`}
+                      href={`/vendor/orders/${suborder.id}?vendor=${access.vendorId}`}
                       className="flex items-center justify-between gap-3 rounded-xl border border-berry/15 bg-paper/70 px-3 py-2.5 transition-colors hover:border-berry/35 hover:bg-paper"
                     >
                       <span className="min-w-0">
@@ -482,8 +482,10 @@ export default async function VendorOverviewPage({
                           {orderRef(suborder)}
                         </span>
                         <span className="mt-0.5 block truncate text-xs text-ink-mute">
-                          {order?.recipient_name ?? "Customer"} ·{" "}
-                          {timeAgo(suborder.created_at, now)}
+                          {order?.recipient_name
+                            ? maskName(order.recipient_name)
+                            : "Customer"}{" "}
+                          · {timeAgo(suborder.created_at, now)}
                         </span>
                       </span>
                       <span className="shrink-0 text-right">
@@ -576,7 +578,7 @@ export default async function VendorOverviewPage({
           ) : (
             <ul className="mt-4 overflow-hidden rounded-2xl border border-line bg-paper-soft">
               {recentOrders.map((suborder) => {
-                const order = orderSummary(suborder.order);
+                const order = suborder.order;
                 return (
                   <li
                     key={suborder.id}
@@ -587,8 +589,10 @@ export default async function VendorOverviewPage({
                         {orderRef(suborder)}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-ink-mute">
-                        {order?.recipient_name ?? "Customer"} ·{" "}
-                        {formatDateTime(suborder.created_at)} ·{" "}
+                        {order?.recipient_name
+                          ? maskName(order.recipient_name)
+                          : "Customer"}{" "}
+                        · {formatDateTime(suborder.created_at)} ·{" "}
                         {timeAgo(suborder.created_at, now)}
                       </p>
                     </div>

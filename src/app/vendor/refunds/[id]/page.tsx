@@ -9,6 +9,7 @@ import {
   REFUND_RETURN_PATH_LABELS,
 } from "@/lib/refunds";
 import { requireVendorRole } from "@/lib/vendor";
+import { loadVendorOrderDetails } from "@/lib/vendor-order-details";
 
 import { VendorNotice, VendorPageHeader } from "../../ui";
 import { AcknowledgeRefundForm } from "../acknowledge-refund-form";
@@ -68,22 +69,29 @@ export default async function VendorRefundDetailPage({
 }) {
   const { id } = await params;
   const { vendor } = await searchParams;
-  const { supabase, access } = await requireVendorRole(vendor);
+  const { supabase, access, canViewCustomerPii } =
+    await requireVendorRole(vendor);
   const vendorId = access.vendorId;
 
   const { data, error } = await supabase
     .from("refund_cases")
     .select(
-      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, receipt_note, inspection_condition, return_courier_paid_by, inspection_condition_previous, acknowledged_at, restocked_at, escalation_count, escalated_at, escalation_note, order:orders(public_reference, recipient_name, contact_phone), order_vendor:order_vendors(status, subtotal_minor)",
+      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, receipt_note, inspection_condition, return_courier_paid_by, inspection_condition_previous, acknowledged_at, restocked_at, escalation_count, escalated_at, escalation_note, order_vendor:order_vendors(status, subtotal_minor)",
     )
     .eq("id", id)
     .eq("vendor_id", vendorId)
     .maybeSingle();
 
   if (error || !data) notFound();
-  const refundCase = data as unknown as VendorRefundDetail;
+  const orderDetails = await loadVendorOrderDetails(supabase, data.order_id);
+  const refundCase = {
+    ...data,
+    order: orderDetails.data,
+  } as unknown as VendorRefundDetail;
   const reference =
     refundCase.order?.public_reference ?? `#${refundCase.order_id.slice(0, 8)}`;
+  const customerName = refundCase.order?.recipient_name ?? "Customer";
+  const customerPhone = refundCase.order?.contact_phone ?? null;
   const createdAt = new Date(refundCase.created_at).toLocaleString("en-GB", {
     day: "numeric",
     month: "short",
@@ -124,10 +132,8 @@ export default async function VendorRefundDetailPage({
         <dl className="mt-4 grid gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
           <dt className="text-ink-mute">Customer</dt>
           <dd className="text-ink">
-            {refundCase.order?.recipient_name ?? "—"}
-            {refundCase.order?.contact_phone
-              ? ` · ${refundCase.order.contact_phone}`
-              : null}
+            {customerName}
+            {customerPhone ? ` · ${customerPhone}` : null}
           </dd>
           <dt className="text-ink-mute">Shop subtotal</dt>
           <dd className="tabular-nums text-ink">
@@ -150,6 +156,13 @@ export default async function VendorRefundDetailPage({
             {refundCase.order_vendor?.status ?? "—"}
           </dd>
         </dl>
+
+        {!canViewCustomerPii ? (
+          <p className="mt-2 text-xs text-ink-mute">
+            Contact details are masked for staff accounts. Owners and managers
+            can see full contact details.
+          </p>
+        ) : null}
 
         <p className="mt-4 whitespace-pre-line border-t border-line pt-4 text-sm leading-relaxed text-ink-soft">
           {refundCase.reason}

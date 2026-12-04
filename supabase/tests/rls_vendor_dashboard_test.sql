@@ -741,29 +741,57 @@ set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
 do $$
 declare n int;
 begin
-  -- Owner invites the outsider as staff, promotes them, then removes them.
-  insert into public.vendor_members (vendor_id, profile_id, role)
-  values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
-  get diagnostics n = row_count;
-  if n <> 1 then raise exception 'TEST 17 FAILED: owner inserted % members', n; end if;
+  -- Direct membership inserts are invite-only; the owner may still re-role.
+  begin
+    insert into public.vendor_members (vendor_id, profile_id, role)
+    values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
+    raise exception 'TEST 17 FAILED: owner inserted a member directly';
+  exception when insufficient_privilege then
+    null;
+  end;
 
   update public.vendor_members set role = 'manager'
    where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
-     and profile_id = '44000000-0000-0000-0000-000000000004';
+     and profile_id = '33000000-0000-0000-0000-000000000003';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST 17 FAILED: owner changed % roles', n; end if;
   if (select role from public.vendor_members
        where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
-         and profile_id = '44000000-0000-0000-0000-000000000004') <> 'manager' then
+         and profile_id = '33000000-0000-0000-0000-000000000003') <> 'manager' then
     raise exception 'TEST 17 FAILED: role change did not persist';
   end if;
 
+  update public.vendor_members set role = 'staff'
+   where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
+     and profile_id = '33000000-0000-0000-0000-000000000003';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 17 FAILED: owner restored % roles', n; end if;
+  raise notice 'TEST 17 PASSED: owner re-roles a member; direct insert denied';
+end $$;
+
+-- Platform admin seeds a disposable member so the owner can remove it.
+set request.jwt.claim.sub = '11000000-0000-0000-0000-000000000001';
+set request.jwt.claims = '{"sub":"11000000-0000-0000-0000-000000000001"}';
+do $$
+declare n int;
+begin
+  insert into public.vendor_members (vendor_id, profile_id, role)
+  values ('c1000000-0000-0000-0000-0000000000aa', '44000000-0000-0000-0000-000000000004', 'staff');
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 17 FAILED: admin inserted % members', n; end if;
+end $$;
+
+set request.jwt.claim.sub = '22000000-0000-0000-0000-000000000002';
+set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
+do $$
+declare n int;
+begin
   delete from public.vendor_members
    where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
      and profile_id = '44000000-0000-0000-0000-000000000004';
   get diagnostics n = row_count;
   if n <> 1 then raise exception 'TEST 17 FAILED: owner removed % members', n; end if;
-  raise notice 'TEST 17 PASSED: owner invites, re-roles and removes members';
+  raise notice 'TEST 17 PASSED: owner removes a member';
 end $$;
 
 -- Staff cannot manage the roster at all.
@@ -969,6 +997,145 @@ begin
     raise exception 'TEST 19 FAILED: handover demotion did not persist';
   end if;
   raise notice 'TEST 19 PASSED: ownership hands over once a second owner exists';
+end $$;
+
+-- Restore the seed roster as the database owner: at this point the caller
+-- (22000000) is only a manager, so restoring under that role would silently
+-- affect 0 rows under the members UPDATE policy (owners only). Assert the
+-- row counts so a silent no-op fails loudly instead.
+reset role;
+do $$
+declare n int;
+begin
+  -- Restore the owner first: demoting the only owner before restoring
+  -- would trip the last-owner guard ("promote another owner first").
+  update public.vendor_members set role = 'owner'
+   where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
+     and profile_id = '22000000-0000-0000-0000-000000000002';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 19 FAILED: owner role was not restored'; end if;
+  update public.vendor_members set role = 'staff'
+   where vendor_id = 'c1000000-0000-0000-0000-0000000000aa'
+     and profile_id = '33000000-0000-0000-0000-000000000003';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 19 FAILED: staff role was not restored'; end if;
+  raise notice 'TEST 19 PASSED: seed roster restored for later tests';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- TEST 20 (Batch 2, migration 69): admins can reply in-app; vendors cannot
+-- touch reply columns; replies are capped at 4000 characters
+-- ---------------------------------------------------------------------------
+set role authenticated;
+set request.jwt.claim.sub = '11000000-0000-0000-0000-000000000001';
+set request.jwt.claims = '{"sub":"11000000-0000-0000-0000-000000000001"}';
+do $$
+declare
+  n int;
+  v_reply text;
+  v_replied_at timestamptz;
+  v_replied_by uuid;
+begin
+  update public.support_requests
+     set admin_reply = 'We are looking into the export issue and will update you here.',
+         replied_at = now(),
+         replied_by = '11000000-0000-0000-0000-000000000001'
+   where subject = 'Cannot export orders';
+  get diagnostics n = row_count;
+  if n <> 1 then
+    raise exception 'TEST 20 FAILED: admin updated % support rows with a reply', n;
+  end if;
+
+  select admin_reply, replied_at, replied_by
+    into v_reply, v_replied_at, v_replied_by
+    from public.support_requests
+   where subject = 'Cannot export orders';
+  if v_reply <> 'We are looking into the export issue and will update you here.' then
+    raise exception 'TEST 20 FAILED: admin reply did not persist';
+  end if;
+  if v_replied_at is null then
+    raise exception 'TEST 20 FAILED: replied_at was not stored';
+  end if;
+  if v_replied_by <> '11000000-0000-0000-0000-000000000001' then
+    raise exception 'TEST 20 FAILED: replied_by was not stored';
+  end if;
+
+  begin
+    update public.support_requests
+       set admin_reply = repeat('x', 4001)
+     where subject = 'Cannot export orders';
+    raise exception 'TEST 20 FAILED: a 4001-character reply was accepted';
+  exception when check_violation then
+    null;
+  end;
+
+  select admin_reply into v_reply from public.support_requests
+   where subject = 'Cannot export orders';
+  if v_reply <> 'We are looking into the export issue and will update you here.' then
+    raise exception 'TEST 20 FAILED: rejected reply overwrote the stored reply';
+  end if;
+
+  raise notice 'TEST 20 PASSED: admin replies are stored and length-capped';
+end $$;
+
+set request.jwt.claim.sub = '22000000-0000-0000-0000-000000000002';
+set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
+do $$
+declare n int;
+begin
+  update public.support_requests
+     set admin_reply = 'A vendor must not be able to write the admin reply.'
+   where subject = 'Cannot export orders';
+  get diagnostics n = row_count;
+  if n <> 0 then
+    raise exception 'TEST 20 FAILED: vendor updated % support rows with a reply', n;
+  end if;
+  raise notice 'TEST 20 PASSED: vendors cannot write admin replies';
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- TEST 21: vendor-media objects can be renamed inside their own folder, but
+-- cannot leave the branding/cover folders, and staff cannot update them.
+-- (The UPDATE policy was untested before this: insert/delete were covered
+-- by TEST 9/10, update by nothing.)
+-- ---------------------------------------------------------------------------
+set role authenticated;
+set request.jwt.claim.sub = '22000000-0000-0000-0000-000000000002';
+set request.jwt.claims = '{"sub":"22000000-0000-0000-0000-000000000002"}';
+do $$
+declare n int;
+begin
+  update storage.objects set name =
+    'c1000000-0000-0000-0000-0000000000aa/branding/logo-v2.png'
+  where bucket_id = 'vendor-media'
+    and name = 'c1000000-0000-0000-0000-0000000000aa/branding/logo-new.png';
+  get diagnostics n = row_count;
+  if n <> 1 then raise exception 'TEST 21A FAILED: owner renamed % media rows', n; end if;
+
+  begin
+    update storage.objects set name =
+      'c1000000-0000-0000-0000-0000000000aa/secrets/logo-v2.png'
+    where bucket_id = 'vendor-media'
+      and name = 'c1000000-0000-0000-0000-0000000000aa/branding/logo-v2.png';
+    raise exception 'TEST 21B FAILED: media moved outside branding/cover';
+  exception when insufficient_privilege then
+    null;
+  end;
+  raise notice 'TEST 21 PASSED: vendor-media rename stays inside its folder';
+end $$;
+
+set request.jwt.claim.sub = '33000000-0000-0000-0000-000000000003';
+set request.jwt.claims = '{"sub":"33000000-0000-0000-0000-000000000003"}';
+do $$
+declare n int;
+begin
+  update storage.objects set name =
+    'c1000000-0000-0000-0000-0000000000aa/branding/logo-staff.png'
+  where bucket_id = 'vendor-media'
+    and name = 'c1000000-0000-0000-0000-0000000000aa/branding/logo-v2.png';
+  get diagnostics n = row_count;
+  if n <> 0 then raise exception 'TEST 21C FAILED: staff updated % media rows', n; end if;
+  raise notice 'TEST 21 PASSED: staff cannot update vendor media';
 end $$;
 
 rollback;

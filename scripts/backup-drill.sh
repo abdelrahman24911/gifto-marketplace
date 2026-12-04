@@ -20,6 +20,9 @@
 # procedure for that drill — it is not a claim that a drill has happened.
 set -euo pipefail
 
+echo "backup-drill: retired pending rehearsal-guard integration; refusing to run." >&2
+exit 2
+
 export PGHOST="${PGHOST:-localhost}"
 export PGPORT="${PGPORT:-5432}"
 export PGUSER="${PGUSER:-postgres}"

@@ -3,13 +3,12 @@
 import { Link, useRouter } from "@/i18n/navigation";
 import { useState } from "react";
 
-import { createClient } from "@/lib/supabase/client";
-import { getAuthCallbackUrl, getSafeAuthPath } from "@/lib/auth-redirect";
+import { getSafeAuthPath } from "@/lib/auth-redirect";
 import { useToast } from "@/components/toast-provider";
 
 import {
-  checkSignupQuota,
   signInAccount,
+  signUpAccount,
 } from "@/app/[locale]/(auth)/quota-actions";
 
 type Mode = "login" | "signup";
@@ -52,8 +51,11 @@ export function AuthForm({ mode, initialError }: { mode: Mode; initialError?: st
     }
 
     // P1-12: app-flow quota gate (IP + per-email for login, IP-only for
-    // signup), fail-closed. A refusal shows the retry message and the
-    // Supabase Auth call is skipped.
+    // signup), fail-closed. A refusal shows the quota message and the
+    // Supabase Auth call is skipped: the real "too many attempts" message
+    // for a genuine limit, or a distinct service-unavailable message when
+    // the quota service itself failed (never the retry message for that
+    // case — see src/lib/rate-limit.ts).
     // The proxy appends ?next=<path> for protected routes; only allow same-site
     // absolute paths so the parameter cannot be used as an open redirect.
     const requestedNext = new URLSearchParams(window.location.search).get("next");
@@ -70,40 +72,21 @@ export function AuthForm({ mode, initialError }: { mode: Mode; initialError?: st
       return;
     }
 
-    const gate = await checkSignupQuota();
-    if (gate.limited) {
-      setError(gate.message ?? "Please wait and try again.");
+    const result = await signUpAccount(email, password, fullName, redirectTo);
+    if (result.status === "error") {
+      setError(result.error);
+      setBusy(false);
+      return;
+    }
+    if (result.status === "confirm") {
+      setMessage(result.message);
       setBusy(false);
       return;
     }
 
-    const supabase = createClient();
-
-    try {
-      const { data, error: signUpError } = await supabase.auth.signUp({
-        email,
-        password,
-        options: {
-          data: { full_name: fullName },
-          emailRedirectTo: getAuthCallbackUrl(redirectTo),
-        },
-      });
-      if (signUpError) {
-        setError(signUpError.message);
-        return;
-      }
-      if (data.session) {
-        flash("Account created — welcome to Gifto.", "success");
-        router.push(redirectTo);
-        router.refresh();
-      } else {
-        setMessage("Check your email to confirm your account, then sign in.");
-      }
-    } catch {
-      setError("Something went wrong. Please try again.");
-    } finally {
-      setBusy(false);
-    }
+    flash("Account created - welcome to Gifto.", "success");
+    router.push(result.redirectTo);
+    router.refresh();
   }
 
   return (

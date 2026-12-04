@@ -5,6 +5,12 @@ import { Pagination } from "@/components/pagination";
 import { Breadcrumb, EmptyState } from "@/components/ui/section";
 import { requirePlatformAdmin } from "@/lib/auth";
 import { startOfBusinessDayOffset } from "@/lib/business-time";
+import { returnedCommissionNote } from "@/lib/finance";
+import {
+  maskEmail,
+  maskName,
+  maskPhone,
+} from "@/lib/mask-contact";
 import { formatEgp } from "@/lib/money";
 import { ORDER_STATUS_LABELS, isOrderStatus } from "@/lib/orders";
 import {
@@ -112,7 +118,7 @@ export default async function AdminOrdersPage({
   let listQuery = supabase
     .from("orders")
     .select(
-      "id, public_reference, user_id, status, subtotal_minor, delivery_fee_minor, total_minor, recipient_name, contact_phone, contact_email, city, governorate, created_at, order_vendors(id, status, subtotal_minor, commission_rate, vendor:vendors(name, slug), order_items(product_name, quantity, line_total_minor), commission_entries(amount_minor, status))",
+      "id, public_reference, user_id, status, subtotal_minor, delivery_fee_minor, total_minor, recipient_name, contact_phone, contact_email, city, governorate, created_at, order_vendors(id, status, subtotal_minor, commission_rate, vendor:vendors(name, slug), order_items(product_name, quantity, line_total_minor), commission_entries(amount_minor, status, commission_clawbacks(amount_minor, status)))",
       { count: "exact" },
     );
 
@@ -181,7 +187,7 @@ export default async function AdminOrdersPage({
         <AdminPageHeader
           eyebrow="Operations"
           title="Orders"
-          description="Search, inspect and intervene in marketplace orders. Vendors drive normal progress; administration handles exceptions with recorded reasons."
+          description="Search, inspect and intervene in marketplace orders. Vendors drive normal progress; administration handles exceptions with recorded reasons. Contact details are masked in this list — open an order for the full details."
         />
       </div>
 
@@ -390,17 +396,21 @@ export default async function AdminOrdersPage({
                   <dl className="mt-4 grid gap-x-6 gap-y-2 rounded-xl border border-line bg-paper px-4 py-3 text-sm sm:grid-cols-2">
                     <div className="flex gap-1.5">
                       <dt className="shrink-0 text-ink-mute">Recipient</dt>
-                      <dd className="text-ink">{order.recipient_name}</dd>
+                      <dd className="text-ink">
+                        {maskName(order.recipient_name)}
+                      </dd>
                     </div>
                     <div className="flex gap-1.5">
                       <dt className="shrink-0 text-ink-mute">Phone</dt>
-                      <dd className="text-ink">{order.contact_phone}</dd>
+                      <dd className="text-ink">
+                        {maskPhone(order.contact_phone)}
+                      </dd>
                     </div>
                     {order.contact_email ? (
                       <div className="flex min-w-0 gap-1.5">
                         <dt className="shrink-0 text-ink-mute">Email</dt>
                         <dd className="break-all text-ink">
-                          {order.contact_email}
+                          {maskEmail(order.contact_email)}
                         </dd>
                       </div>
                     ) : null}
@@ -429,6 +439,11 @@ export default async function AdminOrdersPage({
                           ? suborder.status
                           : "placed";
                         const commission = suborder.commission_entries;
+                        const commissionNote = returnedCommissionNote({
+                          status: suborder.status ?? "",
+                          commission: commission ?? null,
+                          clawbacks: commission?.commission_clawbacks ?? [],
+                        });
 
                         return (
                           <div
@@ -497,6 +512,11 @@ export default async function AdminOrdersPage({
                                 )}
                               </span>
                             </div>
+                            {commissionNote ? (
+                              <p className="mt-2 text-xs leading-relaxed text-ink-mute">
+                                {commissionNote}
+                              </p>
+                            ) : null}
                           </div>
                         );
                       })}

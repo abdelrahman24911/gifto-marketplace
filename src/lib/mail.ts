@@ -3,6 +3,7 @@ import "server-only";
 import nodemailer from "nodemailer";
 
 import { PUBLIC_REFERENCE_PATTERN } from "./guest-order";
+import { parseEnvironment } from "./environment";
 import { formatEgp } from "./money";
 import { ORDER_STATUS_LABELS } from "./orders";
 import { getSiteUrl } from "./site-url";
@@ -26,14 +27,24 @@ import type { OrderStatus } from "./supabase/database.types";
  * logs them with the `[gifto-mail]` prefix for ops retry, and returns a
  * result instead of throwing. Callers `await` the helpers but never branch
  * on them. Skipped/failed notification sends are also written to the
- * mail_outbox table (migration 63) so an admin can retry them from
- * /admin/mail-outbox; recovery, password-reset and staff-invite emails
- * are never enqueued — their single-use links must not be persisted, and
- * a retry after expiry would be useless.
+ * mail_outbox table (migration 63) so they can be retried from
+ * /admin/mail-outbox or automatically by the cron route
+ * (/api/cron/mail-outbox, scheduled in vercel.json); recovery,
+ * password-reset and new-account staff-invite emails are never enqueued —
+ * their single-use links must not be persisted, and a retry after expiry
+ * would be useless. Existing-account staff notices carry no token and are
+ * safe to retry through the outbox.
  *
  * Templates are plain-text first; the HTML body is the same content in a
  * minimal wrapper. Amounts use the existing EGP formatter (integer
  * piasters). No guest token, reset link, or credential is ever logged.
+ *
+ * Demo boundary (P5): when GIFTO_ENVIRONMENT is "demo", every send is
+ * refused with `skipped: "demo-environment"` unless the owner opted in
+ * with GIFTO_DEMO_ALLOW_EMAIL=true. A demo deployment must never send
+ * a real email to a real customer — a demo notification looks exactly
+ * like a real Gifto email. The outbox retry refuses the same way, so a
+ * demo retry can never burn attempts or leak a send.
  */
 
 export type MailConfig = {
@@ -55,17 +66,22 @@ export type MailMessage = {
 
 export type MailSendResult =
   | { sent: true; messageId: string }
-  | { sent: false; skipped?: "unconfigured"; error?: string };
+  | {
+      sent: false;
+      skipped?: "unconfigured" | "demo-environment";
+      error?: string;
+    };
 
 /** Kinds of notification that may be queued in mail_outbox. */
 export type MailOutboxKind =
   | "order_placed_customer"
   | "order_placed_vendor"
+  | "order_placed_admin"
   | "order_status"
   | "refund_opened"
   | "refund_resolved"
   | "support_status"
-  | "staff_added"
+  | "staff_invited"
   | "notification";
 
 /** A retry stops permanently after this many failed attempts. */
@@ -135,6 +151,40 @@ export function isMailConfigured(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return getMailConfig(env) !== null;
+}
+
+/**
+ * Demo-environment mail boundary (P5 demo separation).
+ *
+ * A demo deployment must never send a real email to a real customer:
+ * demo data is test data, and a notification that escapes the demo
+ * looks exactly like a real Gifto email. Sending is therefore blocked
+ * whenever GIFTO_ENVIRONMENT is "demo", unless the owner explicitly
+ * opts in with GIFTO_DEMO_ALLOW_EMAIL=true — an opt-in that belongs
+ * only in the isolated demo deployment, for test sends, never in
+ * production. The block applies even to an injected transport (unit
+ * tests inject one): the environment, not the configuration, decides.
+ * An unparseable GIFTO_ENVIRONMENT is not "demo", so a misconfigured
+ * value does not silently block production mail — the deployment
+ * preflight fails on unknown values instead.
+ */
+export function isMailBlockedInDemo(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    parseEnvironment(env.GIFTO_ENVIRONMENT) === "demo" &&
+    env.GIFTO_DEMO_ALLOW_EMAIL?.trim().toLowerCase() !== "true"
+  );
+}
+
+function logDemoBlocked(to: string, subject: string): void {
+  console.error(
+    `[gifto-mail] NOT SENT to=${redactEmail(to)} subject="${subject}": ` +
+      "sending is disabled in the demo environment (GIFTO_ENVIRONMENT=demo). " +
+      "No real customer email may leave a demo deployment; set " +
+      "GIFTO_DEMO_ALLOW_EMAIL=true only in the isolated demo deployment " +
+      "if test sends are needed.",
+  );
 }
 
 function createMailTransport(config: MailConfig): Transporter {
@@ -208,6 +258,22 @@ export async function sendMail(
 
   if (!EMAIL_PATTERN.test(message.to)) {
     return { sent: false, error: "invalid recipient email" };
+  }
+
+  // P5: a demo environment never sends real email unless the owner
+  // explicitly opted in. The send is still enqueued (like the
+  // unconfigured path) so the attempt stays answerable from the
+  // outbox — but a retry is refused again while the block is on.
+  if (isMailBlockedInDemo()) {
+    logDemoBlocked(message.to, message.subject);
+    if (overrides.enqueue !== false) {
+      await enqueueMailOutbox(
+        message,
+        overrides.kind ?? "notification",
+        "demo environment: sending disabled",
+      );
+    }
+    return { sent: false, skipped: "demo-environment" };
   }
 
   if (!config && !overrides.transport) {
@@ -376,10 +442,13 @@ export async function requeueMailOutbox(
 
 /**
  * Retries pending outbox rows, oldest first (admin-triggered from
- * /admin/mail-outbox; a future cron route can call the same function).
- * Each row is sent with `enqueue: false` so a failed retry never
- * re-enqueues itself. After MAIL_OUTBOX_MAX_ATTEMPTS the row is marked
- * 'failed' (terminal) instead of spinning forever. Never throws.
+ * /admin/mail-outbox, and automatically by the cron route
+ * /api/cron/mail-outbox once daily). Each row is sent with
+ * `enqueue: false` so a failed retry never re-enqueues itself. After
+ * MAIL_OUTBOX_MAX_ATTEMPTS the row is marked 'failed' (terminal)
+ * instead of spinning forever. Terminally failed rows are never picked
+ * up here: only an admin requeue (capped by migration 65 / S-10) moves
+ * them back to pending. Never throws.
  *
  * S-06: a retry run with no SMTP provider configured does nothing at
  * all — it returns `{ skipped: "unconfigured" }` without touching any
@@ -398,7 +467,7 @@ export async function processMailOutbox(
   sent: number;
   failed: number;
   remaining: number;
-  skipped?: "unconfigured";
+  skipped?: "unconfigured" | "demo-environment";
 }> {
   const limit =
     options.limit !== undefined && options.limit > 0
@@ -408,7 +477,7 @@ export async function processMailOutbox(
     sent: number;
     failed: number;
     remaining: number;
-    skipped?: "unconfigured";
+    skipped?: "unconfigured" | "demo-environment";
   } = { sent: 0, failed: 0, remaining: 0 };
   const config =
     options.config !== undefined ? options.config : getMailConfig();
@@ -427,6 +496,24 @@ export async function processMailOutbox(
       // The skipped run still never throws.
     }
     outcome.skipped = "unconfigured";
+    return outcome;
+  }
+  if (isMailBlockedInDemo()) {
+    // P5: a retry run in a demo environment does nothing at all — same
+    // shape as the unconfigured refusal, so no attempt is burned and no
+    // row is touched. The rows stay pending for a deployment where
+    // sending is allowed.
+    try {
+      const service = createServiceClient();
+      const { count } = await service
+        .from("mail_outbox")
+        .select("id", { count: "exact", head: true })
+        .eq("status", "pending");
+      outcome.remaining = count ?? 0;
+    } catch {
+      // The refused run still never throws.
+    }
+    outcome.skipped = "demo-environment";
     return outcome;
   }
   try {
@@ -509,15 +596,143 @@ export async function processMailOutbox(
 // Templates (plain-text first)
 // ---------------------------------------------------------------------------
 
-export function orderPlacedCustomerEmail(input: {
+export type OrderMailItem = {
+  name: string;
+  quantity: number;
+  unitPriceMinor: number;
+  lineTotalMinor: number;
+};
+
+export type OrderMailVendor = {
+  id: string;
+  vendorId: string;
+  vendorName: string;
+  dashboardUrl: string;
+  subtotalMinor: number;
+  deliveryFeeMinor: number;
+  items: OrderMailItem[];
+};
+
+export type OrderMailDetails = {
   reference: string;
-  totalMinor: number;
   orderUrl: string;
-}): MailMessage {
+  adminUrl: string;
+  subtotalMinor: number;
+  deliveryFeeMinor: number;
+  totalMinor: number;
+  recipientName: string;
+  contactPhone: string;
+  contactEmail: string | null;
+  addressLine: string;
+  city: string;
+  governorate: string;
+  notes: string | null;
+  giftWrap: boolean;
+  giftMessage: string | null;
+  preferredDeliveryDate: string | null;
+  deliveryTimeNote: string | null;
+  vendors: OrderMailVendor[];
+};
+
+function formatItemLines(items: OrderMailItem[]): string {
+  if (items.length === 0) return "- No items";
+  return items
+    .map((item) => {
+      const unit =
+        item.quantity > 1
+          ? ` (${formatEgp(item.unitPriceMinor)} each)`
+          : "";
+      return `- ${item.name} x ${item.quantity} - ${formatEgp(item.lineTotalMinor)}${unit}`;
+    })
+    .join("\n");
+}
+
+function formatDeliveryFee(minor: number): string {
+  return minor === 0 ? "Free" : formatEgp(minor);
+}
+
+function formatCustomerBlock(input: OrderMailDetails): string {
+  const lines = [input.recipientName, input.contactPhone];
+  if (input.contactEmail) lines.push(input.contactEmail);
+  lines.push(input.addressLine, `${input.city}, ${input.governorate}`);
+  if (input.notes) lines.push(`Delivery notes: ${input.notes}`);
+  return lines.join("\n");
+}
+
+/**
+ * Vendor copies need the delivery destination, not the customer's account
+ * identity. Keep the recipient email, private gift message and free-form
+ * customer notes out of vendor mail so it only receives what fulfillment
+ * requires.
+ */
+function formatVendorDeliveryBlock(input: OrderMailDetails): string {
+  return [
+    input.recipientName,
+    input.contactPhone,
+    input.addressLine,
+    `${input.city}, ${input.governorate}`,
+  ].join("\n");
+}
+
+function formatGiftBlock(input: OrderMailDetails): string {
+  const lines: string[] = [];
+  if (input.giftWrap) lines.push("Gift wrap: Yes");
+  if (input.giftMessage) lines.push(`Gift message: ${input.giftMessage}`);
+  if (input.preferredDeliveryDate) {
+    lines.push(`Preferred delivery date: ${input.preferredDeliveryDate}`);
+  }
+  if (input.deliveryTimeNote) {
+    lines.push(`Preferred delivery time: ${input.deliveryTimeNote}`);
+  }
+  return lines.join("\n");
+}
+
+function formatVendorGiftBlock(input: OrderMailDetails): string {
+  const lines: string[] = [];
+  if (input.giftWrap) lines.push("Gift wrap: Yes");
+  if (input.preferredDeliveryDate) {
+    lines.push(`Preferred delivery date: ${input.preferredDeliveryDate}`);
+  }
+  if (input.deliveryTimeNote) {
+    lines.push(`Preferred delivery time: ${input.deliveryTimeNote}`);
+  }
+  return lines.join("\n");
+}
+
+function section(title: string, body: string): string {
+  return body ? `${title}\n${"-".repeat(title.length)}\n${body}\n\n` : "";
+}
+
+function formatVendorBlock(vendor: OrderMailVendor): string {
+  const lines = [
+    vendor.vendorName,
+    formatItemLines(vendor.items),
+    `Shop subtotal: ${formatEgp(vendor.subtotalMinor)}`,
+  ];
+  if (vendor.deliveryFeeMinor > 0) {
+    lines.push(`Delivery: ${formatEgp(vendor.deliveryFeeMinor)}`);
+  }
+  return lines.join("\n");
+}
+
+function formatVendorSummary(input: OrderMailDetails): string {
+  if (input.vendors.length === 0) return "No shop items";
+  return input.vendors.map(formatVendorBlock).join("\n\n");
+}
+
+export function orderPlacedCustomerEmail(
+  input: OrderMailDetails,
+): MailMessage {
+  const gift = formatGiftBlock(input);
   const text =
-    `Thank you — your Gifto order ${input.reference} is confirmed.\n\n` +
+    `Thank you - your Gifto order ${input.reference} is confirmed.\n\n` +
+    section("Order details", formatVendorSummary(input)) +
+    `Subtotal: ${formatEgp(input.subtotalMinor)}\n` +
+    `Delivery: ${formatDeliveryFee(input.deliveryFeeMinor)}\n` +
     `Total (cash on delivery): ${formatEgp(input.totalMinor)}\n\n` +
-    `Pay the courier in cash when your order arrives. You can follow it here:\n${input.orderUrl}\n\n` +
+    section("Deliver to", formatCustomerBlock(input)) +
+    section("Gift options", gift) +
+    `Pay the courier in cash when your order arrives. Follow it here:\n${input.orderUrl}\n\n` +
     `Each shop delivers its own items, so a multi-shop order may arrive in more than one delivery.`;
   return {
     to: "",
@@ -530,22 +745,44 @@ export function orderPlacedCustomerEmail(input: {
   };
 }
 
-export function orderPlacedVendorEmail(input: {
-  vendorName: string;
-  reference: string;
-  subtotalMinor: number;
-  itemCount: number;
-  recipientName: string;
-  contactPhone: string;
-}): MailMessage {
+export function orderPlacedVendorEmail(
+  input: OrderMailDetails,
+  vendor: OrderMailVendor,
+): MailMessage {
+  const gift = formatVendorGiftBlock(input);
   const text =
-    `New Gifto order for ${input.vendorName}: ${input.reference}\n\n` +
-    `${input.itemCount} ${input.itemCount === 1 ? "item" : "items"} · shop subtotal ${formatEgp(input.subtotalMinor)}\n` +
-    `Recipient: ${input.recipientName} · ${input.contactPhone}\n\n` +
-    `Open your Gifto vendor dashboard to confirm and prepare this order.`;
+    `New Gifto order for ${vendor.vendorName}: ${input.reference}\n\n` +
+    section("Items", formatItemLines(vendor.items)) +
+    `Shop subtotal: ${formatEgp(vendor.subtotalMinor)}\n` +
+    (vendor.deliveryFeeMinor > 0
+      ? `Delivery: ${formatEgp(vendor.deliveryFeeMinor)}\n`
+      : "") +
+    `\n` +
+    section("Deliver to", formatVendorDeliveryBlock(input)) +
+    section("Gift options", gift) +
+    `Open your Gifto vendor dashboard to confirm and prepare this order:\n${vendor.dashboardUrl}`;
   return {
     to: "",
-    subject: `New Gifto order ${input.reference} for ${input.vendorName}`,
+    subject: `New Gifto order ${input.reference} for ${vendor.vendorName}`,
+    text,
+    html: htmlWrap(`New Gifto order ${input.reference}`, text),
+  };
+}
+
+export function orderPlacedAdminEmail(input: OrderMailDetails): MailMessage {
+  const gift = formatGiftBlock(input);
+  const text =
+    `New Gifto order ${input.reference}\n\n` +
+    section("Deliver to", formatCustomerBlock(input)) +
+    section("Gift options", gift) +
+    `Subtotal: ${formatEgp(input.subtotalMinor)}\n` +
+    `Delivery: ${formatDeliveryFee(input.deliveryFeeMinor)}\n` +
+    `Total (cash on delivery): ${formatEgp(input.totalMinor)}\n\n` +
+    section("Shops and items", formatVendorSummary(input)) +
+    `Open the admin order page:\n${input.adminUrl}`;
+  return {
+    to: "",
+    subject: `New Gifto order ${input.reference}`,
     text,
     html: htmlWrap(`New Gifto order ${input.reference}`, text),
   };
@@ -621,10 +858,15 @@ export function refundCaseResolvedEmail(input: {
 export function supportStatusEmail(input: {
   subject: string;
   status: string;
+  reply?: string;
 }): MailMessage {
+  const replyText = input.reply?.trim()
+    ? `\n\nGifto replied:\n${input.reply.trim()}\n`
+    : "";
   const text =
-    `Your Gifto support request "${input.subject}" is now: ${input.status}.\n\n` +
-    `Open your vendor dashboard to see the request and any follow-up from the Gifto team.`;
+    `Your Gifto support request "${input.subject}" is now: ${input.status}.\n` +
+    replyText +
+    `\nOpen your vendor dashboard to see the request and any follow-up from the Gifto team.`;
   return {
     to: "",
     subject: `Support request update: ${input.subject}`,
@@ -655,8 +897,8 @@ export function vendorStaffInviteEmail(input: {
 }): MailMessage {
   const text =
     `You have been invited to join ${input.shopName} on Gifto as ${input.role}.\n\n` +
-    `Use this link to set your password and join the shop (it expires after 24 hours and can be used once):\n${input.inviteUrl}\n\n` +
-    `If you were not expecting this invitation, ignore this email — no access has been granted yet.`;
+    `Use this link to set your password and continue to your invitations page (it expires after 24 hours and can be used once):\n${input.inviteUrl}\n\n` +
+    `No access is granted until you accept the invitation. If you were not expecting this invitation, ignore this email.`;
   return {
     to: "",
     subject: `Invitation to join ${input.shopName} on Gifto`,
@@ -681,34 +923,40 @@ export async function sendVendorStaffInviteEmail(
   );
 }
 
-export function vendorStaffAddedEmail(input: {
+export function vendorStaffPendingInviteEmail(input: {
   shopName: string;
   role: string;
+  invitationsUrl: string;
 }): MailMessage {
   const text =
-    `You have been added to ${input.shopName} on Gifto as ${input.role}.\n\n` +
-    `Sign in with your existing Gifto account to open the shop dashboard. ` +
-    `If you cannot sign in, ask the shop owner to resend the invitation.`;
+    `You have been invited to join ${input.shopName} on Gifto as ${input.role}.\n\n` +
+    `Sign in to your Gifto account and accept the invitation here:\n${input.invitationsUrl}\n\n` +
+    `No access is granted until you accept. This invitation expires after 7 days. ` +
+    `If you were not expecting it, ignore this email.`;
   return {
     to: "",
-    subject: `You were added to ${input.shopName} on Gifto`,
+    subject: `Invitation to join ${input.shopName} on Gifto`,
     text,
-    html: htmlWrap(`You were added to ${input.shopName} on Gifto`, text),
+    html: htmlWrap(`Invitation to join ${input.shopName} on Gifto`, text),
   };
 }
 
-/** Tells an existing account they were added to a shop (no invite link). */
-export async function sendVendorStaffAddedEmail(
+export async function sendVendorStaffPendingInviteEmail(
   email: string,
   shopName: string,
   role: string,
+  invitationsUrl: string,
 ): Promise<MailSendResult> {
   return sendMail(
     {
-      ...vendorStaffAddedEmail({ shopName, role }),
+      ...vendorStaffPendingInviteEmail({
+        shopName,
+        role,
+        invitationsUrl,
+      }),
       to: email,
     },
-    { kind: "staff_added" },
+    { kind: "staff_invited" },
   );
 }
 
@@ -723,14 +971,31 @@ type OrderNotificationRow = {
   user_id: string | null;
   public_reference: string | null;
   contact_email: string | null;
+  subtotal_minor: number;
+  delivery_fee_minor: number;
   total_minor: number;
   recipient_name: string;
   contact_phone: string;
+  address_line: string;
+  city: string;
+  governorate: string;
+  notes: string | null;
+  gift_wrap: boolean;
+  gift_message: string | null;
+  preferred_delivery_date: string | null;
+  delivery_time_note: string | null;
   order_vendors: {
     id: string;
+    vendor_id: string;
     subtotal_minor: number;
+    delivery_fee_minor: number;
     vendor: { name: string; contact_email: string | null } | null;
-    order_items: { quantity: number }[] | null;
+    order_items: {
+      product_name: string;
+      quantity: number;
+      unit_price_minor: number;
+      line_total_minor: number;
+    }[] | null;
   }[];
 };
 
@@ -767,8 +1032,8 @@ async function fetchOrderForMail(
     const { data, error } = await service
       .from("orders")
       .select(
-        "id, user_id, public_reference, contact_email, total_minor, recipient_name, contact_phone, " +
-          "order_vendors(id, subtotal_minor, vendor:vendors(name, contact_email), order_items(quantity))",
+        "id, user_id, public_reference, contact_email, subtotal_minor, delivery_fee_minor, total_minor, recipient_name, contact_phone, address_line, city, governorate, notes, gift_wrap, gift_message, preferred_delivery_date, delivery_time_note, " +
+          "order_vendors(id, vendor_id, subtotal_minor, delivery_fee_minor, vendor:vendors(name, contact_email), order_items(product_name, quantity, unit_price_minor, line_total_minor))",
       )
       .eq("id", orderId)
       .maybeSingle();
@@ -779,45 +1044,156 @@ async function fetchOrderForMail(
   }
 }
 
-/** Vendor + customer email for a newly placed order. */
+function parseAdminRecipients(value: string | undefined): string[] {
+  return [
+    ...new Set(
+      (value ?? "")
+        .split(/[,;]/)
+        .map((email) => email.trim())
+        .filter((email) => EMAIL_PATTERN.test(email)),
+    ),
+  ];
+}
+
+export function getConfiguredAdminRecipients(
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  return parseAdminRecipients(env.MAIL_ADMIN_TO);
+}
+
+async function resolveAdminRecipients(): Promise<string[]> {
+  const configured = getConfiguredAdminRecipients();
+  if (configured.length > 0) return configured;
+  try {
+    const service = createServiceClient();
+    const { data, error } = await service
+      .from("profiles")
+      .select("email")
+      .eq("is_platform_admin", true);
+    if (error || !data) return [];
+    return [
+      ...new Set(
+        data
+          .map((row: { email: string | null }) => row.email)
+          .filter(
+            (email): email is string =>
+              typeof email === "string" && EMAIL_PATTERN.test(email),
+          ),
+      ),
+    ];
+  } catch {
+    return [];
+  }
+}
+
+function toOrderMailDetails(
+  order: OrderNotificationRow,
+  siteUrl: string,
+): OrderMailDetails {
+  return {
+    reference: order.public_reference ?? `#${order.id.slice(0, 8)}`,
+    orderUrl: customerOrderUrl(order, siteUrl),
+    adminUrl: `${siteUrl}/admin/orders/${order.id}`,
+    subtotalMinor: order.subtotal_minor,
+    deliveryFeeMinor: order.delivery_fee_minor,
+    totalMinor: order.total_minor,
+    recipientName: order.recipient_name,
+    contactPhone: order.contact_phone,
+    contactEmail: order.contact_email,
+    addressLine: order.address_line,
+    city: order.city,
+    governorate: order.governorate,
+    notes: order.notes,
+    giftWrap: order.gift_wrap,
+    giftMessage: order.gift_message,
+    preferredDeliveryDate: order.preferred_delivery_date,
+    deliveryTimeNote: order.delivery_time_note,
+    vendors: order.order_vendors.map((suborder) => ({
+      id: suborder.id,
+      vendorId: suborder.vendor_id,
+      vendorName: suborder.vendor?.name ?? "Gifto shop",
+      dashboardUrl: `${siteUrl}/vendor/orders/${suborder.id}?vendor=${encodeURIComponent(suborder.vendor_id)}`,
+      subtotalMinor: suborder.subtotal_minor,
+      deliveryFeeMinor: suborder.delivery_fee_minor,
+      items: (suborder.order_items ?? []).map((item) => ({
+        name: item.product_name,
+        quantity: item.quantity,
+        unitPriceMinor: item.unit_price_minor,
+        lineTotalMinor: item.line_total_minor,
+      })),
+    })),
+  };
+}
+
+/**
+ * Customer + vendor + admin email for a newly placed order.
+ *
+ * Never throws: the order is already placed when this runs, so a broken
+ * site URL, a missing order row, or a failed send must not turn a
+ * successful checkout into an error for the customer — the send is
+ * enqueued to mail_outbox (or logged) instead. The other notifiers wrap
+ * the same way; this one was the only one that could still throw, via
+ * getSiteUrl() rejecting a localhost site URL in production.
+ */
 export async function notifyOrderPlaced(orderId: string): Promise<void> {
+  try {
+    await notifyOrderPlacedInner(orderId);
+  } catch (error) {
+    // A failed notification never rolls back the placed order.
+    console.error(
+      "[gifto-mail] order-placed notification failed:",
+      error instanceof Error ? error.message : error,
+    );
+  }
+}
+
+async function notifyOrderPlacedInner(orderId: string): Promise<void> {
   const order = await fetchOrderForMail(orderId);
   if (!order) return;
-  const reference = order.public_reference ?? `#${order.id.slice(0, 8)}`;
   const siteUrl = getSiteUrl();
+  const details = toOrderMailDetails(order, siteUrl);
+  const sends: Promise<MailSendResult>[] = [];
 
   for (const suborder of order.order_vendors) {
     const vendor = suborder.vendor;
-    if (!vendor?.contact_email) continue;
-    const itemCount = (suborder.order_items ?? []).reduce(
-      (sum, item) => sum + item.quantity,
-      0,
+    const detailsForVendor = details.vendors.find(
+      (entry) => entry.id === suborder.id,
     );
-    await sendMail({
-      ...orderPlacedVendorEmail({
-        vendorName: vendor.name,
-        reference,
-        subtotalMinor: suborder.subtotal_minor,
-        itemCount,
-        recipientName: order.recipient_name,
-        contactPhone: order.contact_phone,
-      }),
-      to: vendor.contact_email,
-    },
-    { kind: "order_placed_vendor" });
+    if (!vendor?.contact_email || !detailsForVendor) continue;
+    sends.push(
+      sendMail(
+        {
+          ...orderPlacedVendorEmail(details, detailsForVendor),
+          to: vendor.contact_email,
+        },
+        { kind: "order_placed_vendor" },
+      ),
+    );
   }
 
   if (order.contact_email) {
-    await sendMail({
-      ...orderPlacedCustomerEmail({
-        reference,
-        totalMinor: order.total_minor,
-        orderUrl: customerOrderUrl(order, siteUrl),
-      }),
-      to: order.contact_email,
-    },
-    { kind: "order_placed_customer" });
+    sends.push(
+      sendMail(
+        {
+          ...orderPlacedCustomerEmail(details),
+          to: order.contact_email,
+        },
+        { kind: "order_placed_customer" },
+      ),
+    );
   }
+
+  const adminRecipients = await resolveAdminRecipients();
+  for (const to of adminRecipients) {
+    sends.push(
+      sendMail(
+        { ...orderPlacedAdminEmail(details), to },
+        { kind: "order_placed_admin" },
+      ),
+    );
+  }
+
+  await Promise.all(sends);
 }
 
 /** Customer email when one of their suborders changes status. */
@@ -1009,6 +1385,7 @@ export async function sendPasswordResetEmail(
 export async function notifySupportRequestStatusChanged(
   requestId: string,
   status: string,
+  reply?: string,
 ): Promise<void> {
   try {
     const service = createServiceClient();
@@ -1024,7 +1401,7 @@ export async function notifySupportRequestStatusChanged(
     };
     if (!row.vendor?.contact_email) return;
     await sendMail({
-      ...supportStatusEmail({ subject: row.subject, status }),
+      ...supportStatusEmail({ subject: row.subject, status, reply }),
       to: row.vendor.contact_email,
     },
     { kind: "support_status" });

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 
+import { FilterPill } from "@/components/dashboard/filter-pill";
 import { Pagination } from "@/components/pagination";
+import { RefreshButton } from "@/components/dashboard/refresh-button";
 import {
   BUSINESS_TIME_ZONE,
   startOfBusinessDayOffset,
@@ -29,6 +31,10 @@ import {
   parsePage,
 } from "@/lib/pagination";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  type VendorOrderSummary,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -53,9 +59,7 @@ type VendorClawbackRow = CommissionClawbackRecord & {
 
 type VendorClawbackCaseRow = {
   id: string;
-  order_vendor:
-    | { order: { public_reference: string | null } | { public_reference: string | null }[] | null }
-    | null;
+  order_vendor: { order_id: string } | null;
 };
 
 const ENTRY_COLUMNS =
@@ -77,10 +81,7 @@ const FINANCE_RANGES: ReadonlyArray<{
 
 type FinanceOrderVendor = {
   id: string;
-  order:
-    | { public_reference: string | null }
-    | { public_reference: string | null }[]
-    | null;
+  order_id: string;
   order_items: { product_name: string; quantity: number }[] | null;
 };
 
@@ -102,10 +103,11 @@ function formatRate(rate: number) {
   return `${Number.isInteger(percent) ? percent : percent.toFixed(2)}%`;
 }
 
-function orderReference(row: FinanceOrderVendor | undefined) {
-  if (!row?.order) return "Order";
-  const order = Array.isArray(row.order) ? row.order[0] : row.order;
-  return order?.public_reference ?? "Order";
+function orderReference(
+  orderId: string | undefined,
+  summaries: Map<string, VendorOrderSummary>,
+) {
+  return summaries.get(orderId ?? "")?.public_reference ?? "Order";
 }
 
 function financeHref(
@@ -157,7 +159,7 @@ export default async function VendorFinancePage({
   let ledgerQuery = supabase
     .from("commission_entries")
     .select(
-      `${ENTRY_COLUMNS}, order_vendor:order_vendors(id, order:orders(public_reference), order_items(product_name, quantity))`,
+      `${ENTRY_COLUMNS}, order_vendor:order_vendors(id, order_id, order_items(product_name, quantity))`,
       { count: "exact" },
     )
     .eq("vendor_id", access.vendorId);
@@ -166,8 +168,13 @@ export default async function VendorFinancePage({
     ledgerQuery = ledgerQuery.gte("earned_at", rangeStart.toISOString());
   }
 
-  const [entriesResult, settlementsResult, ledger, clawbacksResult] =
-    await Promise.all([
+  const [
+    entriesResult,
+    settlementsResult,
+    ledger,
+    clawbacksResult,
+    codBalanceResult,
+  ] = await Promise.all([
     fetchAllRows<CommissionEntryRecord>((from, to) =>
       supabase
         .from("commission_entries")
@@ -204,6 +211,13 @@ export default async function VendorFinancePage({
       .eq("vendor_id", access.vendorId)
       .order("created_at", { ascending: false })
       .order("id", { ascending: false }),
+    supabase
+      .from("vendor_cod_balances")
+      .select(
+        "vendor_id, expected_cash_minor, collected_cash_minor, uncollected_cash_minor, commission_remitted_minor, cash_held_minor",
+      )
+      .eq("vendor_id", access.vendorId)
+      .maybeSingle(),
   ]);
 
   const entries = entriesResult.rows;
@@ -211,6 +225,7 @@ export default async function VendorFinancePage({
   const ledgerRows = ledger.data ?? [];
   const ledgerTotal = ledger.count ?? 0;
   const currentPage = clampPage(requestedPage, ledgerTotal);
+  const codBalance = codBalanceResult.data;
   const clawbacks = (
     (clawbacksResult.data ?? []) as unknown as VendorClawbackRow[]
   ).map((clawback) => ({
@@ -223,7 +238,7 @@ export default async function VendorFinancePage({
   const { data: clawbackCaseData } = clawbackCaseIds.length
     ? await supabase
         .from("refund_cases")
-        .select("id, order_vendor:order_vendors(order:orders(public_reference))")
+        .select("id, order_vendor:order_vendors(order_id)")
         .in("id", clawbackCaseIds)
     : { data: [] };
   const clawbackCases = new Map(
@@ -231,6 +246,17 @@ export default async function VendorFinancePage({
       (refundCase) => [refundCase.id, refundCase],
     ),
   );
+  const orderSummaries = await loadVendorOrderSummaries(supabase, [
+    ...ledgerRows.flatMap((entry) => {
+      const suborder = Array.isArray(entry.order_vendor)
+        ? entry.order_vendor[0]
+        : entry.order_vendor;
+      return suborder?.order_id ? [suborder.order_id] : [];
+    }),
+    ...Array.from(clawbackCases.values()).map(
+      (refundCase) => refundCase.order_vendor?.order_id,
+    ),
+  ]);
   const outstandingClawbackMinor = clawbacks
     .filter((clawback) => clawback.status === "outstanding")
     .reduce(
@@ -269,8 +295,6 @@ export default async function VendorFinancePage({
     entries.filter((entry) => entry.status === "earned"),
   );
 
-  const loadError =
-    entriesResult.failed || settlementsResult.failed || ledger.error;
   const totalsIncomplete =
     entriesResult.truncated || settlementsResult.truncated;
 
@@ -321,22 +345,23 @@ export default async function VendorFinancePage({
           </>
         }
         actions={
-          <Link
-            href={`/vendor/analytics?vendor=${access.vendorId}`}
-            className="rounded-full border border-line-strong bg-paper px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-berry/40 hover:bg-berry-soft"
-          >
-            Revenue analytics
-          </Link>
+          <>
+            <a
+              href={`/vendor/finance/export?vendor=${access.vendorId}&range=${range}`}
+              download
+              className="rounded-full border border-line-strong bg-paper px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-berry/40 hover:bg-berry-soft"
+            >
+              Download ledger (CSV)
+            </a>
+            <Link
+              href={`/vendor/analytics?vendor=${access.vendorId}`}
+              className="rounded-full border border-line-strong bg-paper px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:border-berry/40 hover:bg-berry-soft"
+            >
+              Revenue analytics
+            </Link>
+          </>
         }
       />
-
-      {loadError ? (
-        <div className="mt-4">
-          <VendorNotice tone="danger" role="alert">
-            Finance data could not be loaded. Refresh the page to try again.
-          </VendorNotice>
-        </div>
-      ) : null}
 
       {totalsIncomplete ? (
         <div className="mt-4">
@@ -349,32 +374,98 @@ export default async function VendorFinancePage({
       ) : null}
 
       <section className="mt-6">
-        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          {cards.map((card) => (
-            <div
-              key={card.state}
-              className={`rounded-2xl border px-4 py-4 ${card.className}`}
-            >
-              <dt className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">
-                {card.label}
-              </dt>
-              <dd className="mt-1 font-display text-2xl leading-tight tabular-nums text-ink">
-                {formatEgp(card.totals.commissionMinor)}
-              </dd>
-              <p className="mt-1 text-xs leading-relaxed text-ink-soft">
-                {card.totals.count}{" "}
-                {card.totals.count === 1 ? "suborder" : "suborders"} ·{" "}
-                {formatEgp(card.totals.netMinor)} shop net
-              </p>
-            </div>
-          ))}
-        </dl>
-        <p className="mt-3 text-xs text-ink-mute">
-          Earned lifetime: {formatEgp(earnedLifetime.commissionMinor)}{" "}
-          commission on {formatEgp(earnedLifetime.grossMinor)} delivered gross.
-          Reversed commission is excluded from current balances.
-        </p>
+        {entriesResult.failed ? (
+          <div>
+            <VendorNotice tone="danger" role="alert">
+              Commission balances could not be loaded.
+            </VendorNotice>
+            <RefreshButton />
+          </div>
+        ) : (
+          <>
+            <p className="text-xs text-ink-mute">
+              Current balances — all time, not limited to the date range
+              below. The ledger underneath follows the selected range.
+            </p>
+            <dl className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {cards.map((card) => (
+                <div
+                  key={card.state}
+                  className={`rounded-2xl border px-4 py-4 ${card.className}`}
+                >
+                  <dt className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">
+                    {card.label}
+                  </dt>
+                  <dd className="mt-1 font-display text-2xl leading-tight tabular-nums text-ink">
+                    {formatEgp(card.totals.commissionMinor)}
+                  </dd>
+                  <p className="mt-1 text-xs leading-relaxed text-ink-soft">
+                    {card.totals.count}{" "}
+                    {card.totals.count === 1 ? "suborder" : "suborders"} ·{" "}
+                    {formatEgp(card.totals.netMinor)} shop net
+                  </p>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-3 text-xs text-ink-mute">
+              Earned lifetime: {formatEgp(earnedLifetime.commissionMinor)}{" "}
+              commission on {formatEgp(earnedLifetime.grossMinor)} delivered
+              gross. Reversed commission is excluded from current balances.
+            </p>
+          </>
+        )}
       </section>
+
+      {codBalance ? (
+        <section className="mt-6 rounded-2xl border border-line bg-paper-soft px-4 py-4 sm:px-5">
+          <VendorSectionHeading
+            title="COD cash"
+            description="Cash the shop collected on delivered orders, compared with commission already remitted to Gifto on paid settlements. Cash held includes the shop's own sale proceeds."
+          />
+          <dl className="mt-3 grid grid-cols-2 gap-3 lg:grid-cols-4">
+            {[
+              {
+                label: "Expected cash",
+                value: codBalance.expected_cash_minor,
+              },
+              {
+                label: "Cash collected",
+                value: codBalance.collected_cash_minor,
+              },
+              {
+                label: "Commission remitted",
+                value: codBalance.commission_remitted_minor,
+              },
+              {
+                label: "Cash held",
+                value: codBalance.cash_held_minor,
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-xl border border-line bg-paper px-4 py-3"
+              >
+                <dt className="text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-ink-mute">
+                  {item.label}
+                </dt>
+                <dd className="mt-1 font-display text-xl tabular-nums text-ink">
+                  {formatEgp(item.value)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-3 text-xs text-ink-mute">
+            Still to collect: {formatEgp(codBalance.uncollected_cash_minor)}.
+            Record cash from a delivered order on its order detail page.
+          </p>
+        </section>
+      ) : codBalanceResult.error ? (
+        <div className="mt-6">
+          <VendorNotice tone="warning" role="status">
+            The COD cash position could not be loaded.
+          </VendorNotice>
+        </div>
+      ) : null}
 
       <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-b border-line">
         <nav aria-label="Finance views" className="flex gap-1">
@@ -386,10 +477,15 @@ export default async function VendorFinancePage({
           ).map((tab) => {
             const active = view === tab.value;
             return (
-              <Link
+              // Same treatment as the filter pills (Batch 2): switching views
+              // is a search-param-only navigation on this route, so a plain
+              // Link left the old ledger on screen with no feedback and
+              // users clicked again. FilterPill dims and spins until the
+              // new view renders.
+              <FilterPill
                 key={tab.value}
                 href={financeHref(access.vendorId, tab.value, range)}
-                aria-current={active ? "page" : undefined}
+                active={active}
                 className={`-mb-px border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
                   active
                     ? "border-berry text-berry-deep"
@@ -397,7 +493,7 @@ export default async function VendorFinancePage({
                 }`}
               >
                 {tab.label}
-              </Link>
+              </FilterPill>
             );
           })}
         </nav>
@@ -421,9 +517,16 @@ export default async function VendorFinancePage({
         <section className="mt-6">
           <VendorSectionHeading
             title="Settlement history"
-            description="Voided batches stay visible with their original lines and total. Their commission becomes available to settle again. Open a batch to reconcile it against the numbers Gifto recorded."
+            description="All settlements, all time. Voided batches stay visible with their original lines and total. Their commission becomes available to settle again. Open a batch to reconcile it against the numbers Gifto recorded."
           />
-          {settlements.length === 0 ? (
+          {settlementsResult.failed ? (
+            <div className="mt-4">
+              <VendorNotice tone="danger" role="alert">
+                Settlement history could not be loaded.
+              </VendorNotice>
+              <RefreshButton />
+            </div>
+          ) : settlements.length === 0 ? (
             <div className="mt-4">
               <VendorEmpty title="No settlements yet">
                 Gifto opens settlement batches from earned commission. They
@@ -637,7 +740,14 @@ export default async function VendorFinancePage({
             </ul>
           )}
 
-          {clawbacks.length > 0 ? (
+          {clawbacksResult.error ? (
+            <section className="mt-8">
+              <VendorNotice tone="warning" role="status">
+                Paid-return clawbacks could not be loaded. The settlement
+                list above is unaffected.
+              </VendorNotice>
+            </section>
+          ) : clawbacks.length > 0 ? (
             <section className="mt-8">
               <VendorSectionHeading
                 title="Paid-return clawbacks"
@@ -655,11 +765,10 @@ export default async function VendorFinancePage({
               <ul className="mt-3 flex flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-paper-soft">
                 {clawbacks.map((clawback) => {
                   const refundCase = clawbackCases.get(clawback.refund_case_id);
-                  const order = refundCase?.order_vendor?.order;
-                  const orderReference = order
-                    ? (Array.isArray(order) ? order[0] : order)
-                        ?.public_reference ?? "Order reference unavailable"
-                    : "Order reference unavailable";
+                  const reference = orderReference(
+                    refundCase?.order_vendor?.order_id,
+                    orderSummaries.data,
+                  );
                   const appliedMinor = clawback.clawback_applications.reduce(
                     (sum, application) => sum + application.amount_minor,
                     0,
@@ -669,7 +778,7 @@ export default async function VendorFinancePage({
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="min-w-0">
                           <p className="text-sm font-medium text-ink">
-                            {orderReference}
+                            {reference}
                           </p>
                           <p className="mt-1 text-xs text-ink-mute">
                             {clawback.status === "outstanding"
@@ -694,12 +803,21 @@ export default async function VendorFinancePage({
         <section className="mt-6">
           <VendorSectionHeading
             title="Commission ledger"
-            description="Commission is recorded when a suborder is delivered. The rate is the one stored when the customer placed the order."
+            description={`Commission is recorded when a suborder is delivered. The rate is the one stored when the customer placed the order. Showing ${range === "all" ? "all time" : `the last ${rangeOption.label.toLowerCase()}`}.`}
           />
 
-          {ledgerRows.length === 0 ? (
+          {ledger.error ? (
             <div className="mt-4">
-              <VendorEmpty
+              <VendorNotice tone="danger" role="alert">
+                The commission ledger could not be loaded.
+              </VendorNotice>
+              <RefreshButton />
+            </div>
+          ) : (
+            <>
+              {ledgerRows.length === 0 ? (
+                <div className="mt-4">
+                  <VendorEmpty
                 title={
                   range === "all"
                     ? "No commission earned yet"
@@ -719,11 +837,11 @@ export default async function VendorFinancePage({
                 {range === "all"
                   ? "Delivered suborders appear here once commission is recorded."
                   : "Try a longer date range to see earlier delivered lines."}
-              </VendorEmpty>
-            </div>
-          ) : (
-            <ul className="mt-4 flex flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-paper-soft">
-              {ledgerRows.map((entry) => {
+                  </VendorEmpty>
+                </div>
+              ) : (
+                <ul className="mt-4 flex flex-col divide-y divide-line overflow-hidden rounded-2xl border border-line bg-paper-soft">
+                {ledgerRows.map((entry) => {
                 const state = getEntryFinanceState(entry, lookup);
                 const settlement = settlementByEntry.get(entry.id);
                 const suborder = Array.isArray(entry.order_vendor)
@@ -738,7 +856,7 @@ export default async function VendorFinancePage({
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-ink">
-                          {orderReference(suborder)}
+                          {orderReference(suborder?.order_id, orderSummaries.data)}
                           <span
                             className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${FINANCE_ENTRY_STATE_STYLES[state]}`}
                           >
@@ -773,18 +891,20 @@ export default async function VendorFinancePage({
                     </div>
                   </li>
                 );
-              })}
-            </ul>
+                  })}
+                </ul>
+              )}
+              <Pagination
+                page={currentPage}
+                total={ledgerTotal}
+                pageSize={DEFAULT_PAGE_SIZE}
+                label="Commission ledger pages"
+                buildHref={(page) =>
+                  financeHref(access.vendorId, view, range, page)
+                }
+              />
+            </>
           )}
-          <Pagination
-            page={currentPage}
-            total={ledgerTotal}
-            pageSize={DEFAULT_PAGE_SIZE}
-            label="Commission ledger pages"
-            buildHref={(page) =>
-              financeHref(access.vendorId, view, range, page)
-            }
-          />
         </section>
       )}
     </div>

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Pagination } from "@/components/pagination";
+import { RefreshButton } from "@/components/dashboard/refresh-button";
 import { Breadcrumb, EmptyState } from "@/components/ui/section";
 import { requirePlatformAdmin } from "@/lib/auth";
 import { BUSINESS_TIME_ZONE } from "@/lib/business-time";
@@ -150,12 +151,21 @@ export default async function AdminReviewsPage({
         />
       </div>
 
+      {pendingResult.error?.code === "PGRST205" ? (
+        <div className="mt-4">
+          <AdminNotice tone="warning" role="status">
+            Review moderation is waiting for migration 54 to be applied to the
+            hosted database. The page is ready, but review data is not available yet.
+          </AdminNotice>
+        </div>
+      ) : null}
+
       {pendingResult.error ? (
         <div className="mt-4">
           <AdminNotice tone="danger" role="alert">
-            The review queue could not be loaded. Refresh the page to try
-            again.
+            The review queue could not be loaded.
           </AdminNotice>
+          <RefreshButton />
         </div>
       ) : null}
 
@@ -278,7 +288,7 @@ export default async function AdminReviewsPage({
             </AdminNotice>
           </div>
         ) : null}
-        {moderated.length === 0 ? (
+        {!moderatedFailed && moderated.length === 0 ? (
           <div className="mt-4">
             <EmptyState title="Nothing moderated yet">
               Approved and rejected reviews will appear here.

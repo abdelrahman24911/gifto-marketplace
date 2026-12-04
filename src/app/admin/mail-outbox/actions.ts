@@ -17,10 +17,12 @@ export type MailOutboxActionState = {
 
 /**
  * Retries pending mail-outbox rows (migration 63). Admin-only, quota
- * guarded like the other admin mutations. Retries are admin-triggered:
- * there is no cron infrastructure in this repo yet, so nothing retries
- * on its own. The retry never re-enqueues a failed send — a row that
- * fails again stays pending (or terminal 'failed' after 5 attempts).
+ * guarded like the other admin mutations. Retries also run
+ * automatically once daily from the CRON_SECRET-protected
+ * /api/cron/mail-outbox route (vercel.json); this action is the manual
+ * path and uses the same processMailOutbox caps. The retry never
+ * re-enqueues a failed send — a row that fails again stays pending (or
+ * terminal 'failed' after 5 attempts).
  *
  * S-06: the retry is refused while no SMTP provider is configured.
  * processMailOutbox already refuses such a run without touching any
@@ -51,6 +53,14 @@ export async function retryMailOutbox(
       error:
         "SMTP is not configured yet. Configure an SMTP provider first — " +
         "retrying now would not send anything.",
+    };
+  }
+  if (result.skipped === "demo-environment") {
+    return {
+      error:
+        "This is a demo environment — email sending is disabled here so " +
+        "no real customer ever gets a demo email. These rows stay pending " +
+        "for a deployment where sending is allowed.",
     };
   }
   revalidatePath("/admin/mail-outbox");

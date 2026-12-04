@@ -19,10 +19,13 @@
     "test:e2e:report": "playwright show-report",
     "typecheck": "tsc --noEmit",
     "check:i18n": "node scripts/check-i18n-keys.mjs",
+    "mail:verify": "node --env-file-if-exists=.env.local scripts/verify-brevo-smtp.mjs",
     "preflight:deploy": "node scripts/check-deployment-preflight.mjs",
+    "check:hosted-view-grants": "node scripts/check-hosted-view-grants.mjs",
     "seed:demo": "node scripts/seed-demo.mjs",
     "demo:passwords": "node scripts/demo-passwords.mjs",
     "cleanup:demo": "node scripts/cleanup-demo.mjs",
+    "demo:reset": "node scripts/reset-demo.mjs",
     "media:backfill": "node scripts/backfill-vendor-media.mjs"
   },
   "dependencies": {

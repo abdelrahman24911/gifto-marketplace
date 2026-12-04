@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Pagination } from "@/components/pagination";
+import { RefreshButton } from "@/components/dashboard/refresh-button";
 import {
   BUSINESS_TIME_ZONE,
   startOfBusinessDayOffset,
@@ -20,6 +21,10 @@ import {
   parsePage,
 } from "@/lib/pagination";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  searchVendorOrderIds,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -122,25 +127,23 @@ export default async function VendorOrdersPage({
   let searchFailed = false;
 
   if (searchTerm) {
-    const { data: matches, error: matchError } = await supabase
-      .from("orders")
-      .select("id")
-      .or(
-        `public_reference.ilike.%${searchTerm}%,recipient_name.ilike.%${searchTerm}%,contact_phone.ilike.%${searchTerm}%`,
-      )
-      .limit(100);
+    const { ids, error: matchError } = await searchVendorOrderIds(
+      supabase,
+      access.vendorId,
+      searchTerm,
+    );
 
     if (matchError) {
       searchFailed = true;
     } else {
-      matchingOrderIds = (matches ?? []).map((order) => order.id);
+      matchingOrderIds = ids;
     }
   }
 
   let listQuery = supabase
     .from("order_vendors")
     .select(
-      "id, status, subtotal_minor, created_at, courier_name, tracking_ref, handed_over_at, order:orders(id, public_reference, recipient_name, contact_phone, address_line, city, governorate, notes, gift_wrap, gift_message, preferred_delivery_date, delivery_time_note, created_at), order_items(id, product_name, quantity, unit_price_minor, line_total_minor)",
+      "id, order_id, status, subtotal_minor, created_at, courier_name, tracking_ref, handed_over_at, order_items(id, product_name, quantity, unit_price_minor, line_total_minor), refund_cases(id)",
       { count: "exact" },
     )
     .eq("vendor_id", access.vendorId);
@@ -199,8 +202,12 @@ export default async function VendorOrdersPage({
   }
 
   const suborders = listResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    suborders.map((suborder) => suborder.order_id),
+  );
   const openCount = openTotal ?? 0;
-  const loadFailed = Boolean(listResult.error);
+  const loadFailed = Boolean(listResult.error || orderSummaries.error);
   const activeFilter = FILTERS.find((option) => option.value === filter);
 
   return (
@@ -227,8 +234,9 @@ export default async function VendorOrdersPage({
       {!canManage ? (
         <div className="mt-4">
           <VendorNotice tone="info">
-            Staff access is read-only for orders. Owners and managers can
-            update shop-line status.
+            Staff access is read-only for orders, and customer contact details
+            are masked. Owners and managers can update shop-line status and see
+            full contact details.
           </VendorNotice>
         </div>
       ) : null}
@@ -245,9 +253,10 @@ export default async function VendorOrdersPage({
       {loadFailed ? (
         <div className="mt-4">
           <VendorNotice tone="danger" role="alert">
-            Orders couldn&apos;t load. Refresh the page or try a different
-            filter.
+            Orders couldn&apos;t load. Try a different filter, or retry the
+            load.
           </VendorNotice>
+          <RefreshButton />
         </div>
       ) : null}
 
@@ -371,7 +380,7 @@ export default async function VendorOrdersPage({
             }
           >
             {loadFailed
-              ? "The order list didn't respond. Refresh the page to try again."
+              ? "The order list didn't respond. Use the Try again button above to reload it."
               : searchFailed
                 ? "Try clearing the search and filtering by status instead."
                 : searchTerm
@@ -385,7 +394,7 @@ export default async function VendorOrdersPage({
         ) : (
           <ul className="flex flex-col gap-4">
             {suborders.map((suborder) => {
-              const order = suborder.order;
+              const order = orderSummaries.data.get(suborder.order_id);
               const status: OrderStatus = isOrderStatus(suborder.status)
                 ? suborder.status
                 : "placed";
@@ -401,8 +410,13 @@ export default async function VendorOrdersPage({
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line bg-paper px-4 py-4 sm:px-5">
                     <div className="min-w-0">
                       <p className="font-display text-xl leading-tight text-ink">
-                        {order?.public_reference ??
-                          `Order #${suborder.id.slice(0, 8)}`}
+                        <Link
+                          href={`/vendor/orders/${suborder.id}?vendor=${access.vendorId}`}
+                          className="transition-colors hover:text-berry"
+                        >
+                          {order?.public_reference ??
+                            `Order #${suborder.id.slice(0, 8)}`}
+                        </Link>
                       </p>
                       <p className="mt-1 text-xs text-ink-mute">
                         Line {suborder.id.slice(0, 8)} · placed{" "}
@@ -439,8 +453,6 @@ export default async function VendorOrdersPage({
                           </p>
                           <p className="text-ink-soft">{order.contact_phone}</p>
                           <p className="mt-1 text-ink-soft">
-                            {order.address_line}
-                            <br />
                             {order.city}, {order.governorate}
                           </p>
                           {order.notes ? (
@@ -513,6 +525,21 @@ export default async function VendorOrdersPage({
                           {formatEgp(suborder.subtotal_minor)}
                         </span>
                       </div>
+                      {status === "returned" &&
+                      (suborder.refund_cases ?? []).length > 0 ? (
+                        <p className="mt-2 text-xs">
+                          <Link
+                            href={`/vendor/refunds?vendor=${access.vendorId}&q=${encodeURIComponent(order?.public_reference ?? suborder.id)}`}
+                            className="font-medium text-berry hover:text-berry-deep"
+                          >
+                            View the refund{" "}
+                            {(suborder.refund_cases ?? []).length === 1
+                              ? "case"
+                              : "cases"}{" "}
+                            for this order →
+                          </Link>
+                        </p>
+                      ) : null}
                     </div>
                   </div>
 

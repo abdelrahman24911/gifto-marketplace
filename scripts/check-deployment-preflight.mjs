@@ -107,6 +107,36 @@ if (!serviceRoleKey) {
   );
 }
 
+// P5 demo separation: the deployment must be able to name itself.
+// An unknown value fails the gate — a deployment that cannot say
+// whether it is production, staging, demo or development must not
+// ship. An unset value only warns (it defaults to development) but a
+// production deployment must set it explicitly.
+const environmentValue = envValue("GIFTO_ENVIRONMENT");
+if (environmentValue === null) {
+  record(
+    "warn",
+    "GIFTO_ENVIRONMENT",
+    "GIFTO_ENVIRONMENT is not set; it defaults to development. Production deployments must set it to production (see docs/DEMO_SEPARATION_CHECKLIST.md).",
+  );
+} else if (
+  !["production", "staging", "demo", "development"].includes(
+    environmentValue.toLowerCase(),
+  )
+) {
+  record(
+    "fail",
+    "GIFTO_ENVIRONMENT",
+    `GIFTO_ENVIRONMENT has an unknown value "${environmentValue}"; use production, staging, demo or development.`,
+  );
+} else {
+  record(
+    "ok",
+    "GIFTO_ENVIRONMENT",
+    `Deployment environment is ${environmentValue.toLowerCase()}.`,
+  );
+}
+
 let supabaseUrl = null;
 if (supabaseUrlValue) {
   try {
@@ -116,6 +146,96 @@ if (supabaseUrlValue) {
       "fail",
       "environment",
       error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
+async function checkBucket(bucketName, requiredTypes, headers) {
+  const typeList = requiredTypes.join(", ");
+  try {
+    const bucket = await request(
+      `${supabaseUrl}/storage/v1/bucket/${bucketName}`,
+      { headers },
+    );
+    if (!bucket.response.ok || !bucket.text) {
+      record(
+        "fail",
+        `${bucketName} bucket`,
+        `Bucket metadata is missing or inaccessible (${bucket.response.status}): ${safeError(bucket.text)}`,
+      );
+      return;
+    }
+
+    let metadata;
+    try {
+      metadata = JSON.parse(bucket.text);
+    } catch {
+      record("fail", `${bucketName} bucket`, "Bucket metadata was not JSON.");
+      return;
+    }
+
+    if (metadata.public !== true) {
+      record(
+        "fail",
+        `${bucketName} bucket`,
+        "Bucket is not public; stored images will not render.",
+      );
+    } else {
+      record("ok", `${bucketName} bucket`, "Bucket is public.");
+    }
+
+    if (typeof metadata.file_size_limit === "number") {
+      if (metadata.file_size_limit < appImageLimitBytes) {
+        record(
+          "fail",
+          `${bucketName} bucket`,
+          `Bucket limit ${metadata.file_size_limit} B is below the app limit ${appImageLimitBytes} B.`,
+        );
+      } else {
+        record(
+          "ok",
+          `${bucketName} bucket size`,
+          `Upload limit ${metadata.file_size_limit} B covers the app limit.`,
+        );
+      }
+    } else {
+      record(
+        "warn",
+        `${bucketName} bucket size`,
+        "Bucket has no explicit file_size_limit; verify the app-level 5 MB check is enough for your Storage plan.",
+      );
+    }
+
+    const allowed = Array.isArray(metadata.allowed_mime_types)
+      ? metadata.allowed_mime_types
+      : null;
+    if (allowed) {
+      const missing = requiredTypes.filter((type) => !allowed.includes(type));
+      if (missing.length > 0) {
+        record(
+          "fail",
+          `${bucketName} bucket MIME types`,
+          `Bucket rejects required types: ${missing.join(", ")}.`,
+        );
+      } else {
+        record(
+          "ok",
+          `${bucketName} bucket MIME types`,
+          `${typeList} are allowed.`,
+        );
+      }
+    } else {
+      record(
+        "warn",
+        `${bucketName} bucket MIME types`,
+        "Bucket has no explicit allowed_mime_types; the app still validates images.",
+      );
+    }
+  } catch (error) {
+    record(
+      "fail",
+      `${bucketName} bucket`,
+      `Request failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
 }
@@ -225,94 +345,21 @@ if (supabaseUrl && serviceRoleKey) {
     );
   }
 
-  try {
-    const bucket = await request(
-      `${supabaseUrl}/storage/v1/bucket/occasion-images`,
-      { headers },
-    );
-    if (!bucket.response.ok || !bucket.text) {
-      record(
-        "fail",
-        "occasion-images bucket",
-        `Bucket metadata is missing or inaccessible (${bucket.response.status}): ${safeError(bucket.text)}`,
-      );
-    } else {
-      let metadata;
-      try {
-        metadata = JSON.parse(bucket.text);
-      } catch {
-        record("fail", "occasion-images bucket", "Bucket metadata was not JSON.");
-      }
-
-      if (metadata) {
-        if (metadata.public !== true) {
-          record(
-            "fail",
-            "occasion-images bucket",
-            "Bucket is not public; stored occasion images will not render.",
-          );
-        } else {
-          record("ok", "occasion-images bucket", "Bucket is public.");
-        }
-
-        if (typeof metadata.file_size_limit === "number") {
-          if (metadata.file_size_limit < appImageLimitBytes) {
-            record(
-              "fail",
-              "occasion-images bucket",
-              `Bucket limit ${metadata.file_size_limit} B is below the app limit ${appImageLimitBytes} B.`,
-            );
-          } else {
-            record(
-              "ok",
-              "occasion-images bucket size",
-              `Upload limit ${metadata.file_size_limit} B covers the app limit.`,
-            );
-          }
-        } else {
-          record(
-            "warn",
-            "occasion-images bucket size",
-            "Bucket has no explicit file_size_limit; verify the app-level 5 MB check is enough for your Storage plan.",
-          );
-        }
-
-        const allowed = Array.isArray(metadata.allowed_mime_types)
-          ? metadata.allowed_mime_types
-          : null;
-        if (allowed) {
-          const missing = requiredMimeTypes.filter(
-            (type) => !allowed.includes(type),
-          );
-          if (missing.length > 0) {
-            record(
-              "fail",
-              "occasion-images bucket MIME types",
-              `Bucket rejects required types: ${missing.join(", ")}.`,
-            );
-          } else {
-            record(
-              "ok",
-              "occasion-images bucket MIME types",
-              "JPEG, PNG and WebP are allowed.",
-            );
-          }
-        } else {
-          record(
-            "warn",
-            "occasion-images bucket MIME types",
-            "Bucket has no explicit allowed_mime_types; the app still validates images.",
-          );
-        }
-      }
-    }
-  } catch (error) {
-    record(
-      "fail",
-      "occasion-images bucket",
-      `Request failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  // All three image buckets must exist with the app's limits: occasion
+  // images allow JPEG/PNG/WebP, product images and vendor media also AVIF
+  // (migrations 09/21/26). A missing or misconfigured bucket fails the
+  // deploy gate — the app cannot render or accept images without it.
+  await checkBucket("occasion-images", requiredMimeTypes, headers);
+  await checkBucket(
+    "product-images",
+    [...requiredMimeTypes, "image/avif"],
+    headers,
+  );
+  await checkBucket(
+    "vendor-media",
+    [...requiredMimeTypes, "image/avif"],
+    headers,
+  );
 
   record(
     "warn",

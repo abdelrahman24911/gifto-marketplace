@@ -30,25 +30,43 @@ import { readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import {
+  assertForwardMigration,
+  assertRehearsalTarget,
+  assertSafeSqlFile,
+  buildPsqlEnv,
+  requireExecutable,
+  requireUsableBash,
+  validateSuitePath,
+} from "./rehearsal-target-guard.mjs";
+
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DB = "gifto_conc_test";
 const ADMIN_ID = "c3110000-0000-0000-0000-0000000000a1";
+const SUITES = ["rls_commissions_test.sql"];
 
 const env = {
   ...process.env,
-  PGHOST: process.env.PGHOST ?? "localhost",
-  PGPORT: process.env.PGPORT ?? "5432",
-  PGUSER: process.env.PGUSER ?? "postgres",
   PGDATABASE: DB,
 };
 if (!env.PGPASSWORD) {
-  console.error("run-settlement-concurrency: PGPASSWORD must be set (disposable database only).");
+  console.error("PGPASSWORD must be set (disposable database only).");
   process.exit(2);
 }
 
-function run(cmd, args, opts = {}) {
+let bash;
+try {
+  bash = requireUsableBash();
+} catch (error) {
+  console.error(`rehearsal guard: ${error.message}`);
+  process.exit(2);
+}
+
+let target;
+
+function run(cmd, args, childEnv) {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { env: { ...env, ...(opts.env ?? {}) } });
+    const child = spawn(cmd, args, { env: childEnv });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => { out += d; });
@@ -59,7 +77,20 @@ function run(cmd, args, opts = {}) {
 }
 
 async function psql(args, db = DB) {
-  return run("psql", ["-v", "ON_ERROR_STOP=1", "-d", db, ...args]);
+  return run(
+    requireExecutable("psql"),
+    [
+      "-X",
+      "-w",
+      "-v", "ON_ERROR_STOP=1",
+      "-h", target.host,
+      "-p", target.port,
+      "-U", target.user,
+      "-d", db,
+      ...args,
+    ],
+    buildPsqlEnv(target, db),
+  );
 }
 
 function fail(step, detail) {
@@ -67,13 +98,72 @@ function fail(step, detail) {
   process.exit(1);
 }
 
+try {
+  target = await assertRehearsalTarget({ env, requireTarget: false });
+} catch (error) {
+  console.error(`rehearsal guard: ${error.message}`);
+  process.exit(2);
+}
+
+let migrationFiles;
+try {
+  migrationFiles = readdirSync(join(ROOT, "supabase/migrations"))
+    .sort()
+    .map((file) => join(ROOT, "supabase/migrations", file));
+  for (const file of migrationFiles) assertForwardMigration(file);
+  const sqlFiles = [
+    join(ROOT, "scripts/auth-emulation.sql"),
+    join(ROOT, "supabase/tests/storage_stub.sql"),
+    join(ROOT, "supabase/tests/test_helpers.sql"),
+    join(ROOT, "supabase/tests/concurrency_mark_settlement_paid.sql"),
+    ...migrationFiles,
+    ...SUITES.map((suite) => join(ROOT, "supabase/tests", suite)),
+  ];
+  for (const file of sqlFiles) assertSafeSqlFile(file);
+  for (const suite of SUITES) {
+    validateSuitePath(join("supabase/tests", suite));
+  }
+} catch (error) {
+  console.error(`rehearsal guard: ${error.message}`);
+  process.exit(2);
+}
+
 // 1. Fresh disposable database + schema.
 console.log("== step 1: fresh disposable database ==");
 {
-  const drop = await run("dropdb", ["--if-exists", DB]);
+  const drop = await run(
+    requireExecutable("dropdb"),
+    [
+      "-w",
+      "-h", target.host,
+      "-p", target.port,
+      "-U", target.user,
+      "--maintenance-db=postgres",
+      "--if-exists",
+      DB,
+    ],
+    buildPsqlEnv(target, "postgres"),
+  );
   if (drop.code !== 0) fail("dropdb", drop.err);
-  const create = await run("createdb", [DB]);
+  const create = await run(
+    requireExecutable("createdb"),
+    [
+      "-w",
+      "-h", target.host,
+      "-p", target.port,
+      "-U", target.user,
+      "--maintenance-db=postgres",
+      DB,
+    ],
+    buildPsqlEnv(target, "postgres"),
+  );
   if (create.code !== 0) fail("createdb", create.err);
+  try {
+    target = await assertRehearsalTarget({ env, requireTarget: true });
+  } catch (error) {
+    console.error(`rehearsal guard: ${error.message}`);
+    process.exit(2);
+  }
   const hasAuth = await psql(["-tAc", "select to_regclass('auth.users')"]);
   if (!hasAuth.out.includes("auth.users")) {
     const em = await psql(["-f", join(ROOT, "scripts/auth-emulation.sql")]);
@@ -81,8 +171,8 @@ console.log("== step 1: fresh disposable database ==");
   }
   const stub = await psql(["-f", join(ROOT, "supabase/tests/storage_stub.sql")]);
   if (stub.code !== 0) fail("storage stub", stub.err);
-  for (const file of readdirSync(join(ROOT, "supabase/migrations")).sort()) {
-    const mig = await psql(["-f", join(ROOT, "supabase/migrations", file)]);
+  for (const file of migrationFiles) {
+    const mig = await psql(["-f", file]);
     if (mig.code !== 0) fail(`migration ${file}`, mig.err);
   }
   // Test-only order helpers (R-03): never applied to a hosted project.
@@ -115,8 +205,8 @@ const callSql = [
   `select public.mark_settlement_paid('${settlementId}', 800, 'bank_transfer', 'CONC-A-800', 'Weekly commission remittance');`,
 ].join(" ");
 const [a, b] = await Promise.all([
-  run("psql", ["-v", "ON_ERROR_STOP=1", "-d", DB, "-c", callSql]),
-  run("psql", ["-v", "ON_ERROR_STOP=1", "-d", DB, "-c", callSql]),
+  psql(["-c", callSql]),
+  psql(["-c", callSql]),
 ]);
 const successes = [a, b].filter((r) => r.code === 0).length;
 const failures = [a, b].filter((r) => r.code !== 0);
@@ -145,7 +235,14 @@ console.log("PASS: settlement paid once, paid_at/paid_by stamped, payout proof r
 
 // 5. Commissions suite afterwards (no regression).
 console.log("== step 5: rls_commissions_test.sql (no regression) ==");
-const suite = await run("bash", ["scripts/run-rls-suites.sh", "supabase/tests/rls_commissions_test.sql"], { env: { ...env, PGDATABASE: DB } });
+const shellEnv = buildPsqlEnv(target, DB, {
+  extraExecutables: [process.execPath, bash],
+});
+const suite = await run(
+  bash,
+  [join(ROOT, "scripts/run-rls-suites.sh"), "supabase/tests/rls_commissions_test.sql"],
+  shellEnv,
+);
 process.stdout.write(suite.out);
 if (suite.code !== 0) fail("rls_commissions_test.sql", suite.err);
 

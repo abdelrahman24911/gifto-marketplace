@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 
 import { Pagination } from "@/components/pagination";
+import { RefreshButton } from "@/components/dashboard/refresh-button";
 import { BUSINESS_TIME_ZONE } from "@/lib/business-time";
 import { formatEgp } from "@/lib/money";
 import {
@@ -18,6 +19,10 @@ import {
   isRefundCaseStatus,
 } from "@/lib/refunds";
 import { requireVendorRole } from "@/lib/vendor";
+import {
+  loadVendorOrderSummaries,
+  searchVendorOrderIds,
+} from "@/lib/vendor-order-details";
 
 import {
   VendorEmpty,
@@ -62,9 +67,17 @@ type VendorRefundRow = {
 
 type RefundFilter = RefundCaseStatus | "all";
 
-function refundsHref(vendorId: string, filter: RefundFilter, page = 1) {
+const NO_MATCH_ID = "00000000-0000-0000-0000-000000000000";
+
+function refundsHref(
+  vendorId: string,
+  filter: RefundFilter,
+  page = 1,
+  query = "",
+) {
   const params = new URLSearchParams({ vendor: vendorId });
   if (filter !== "open") params.set("status", filter);
+  if (query) params.set("q", query);
   if (page > 1) params.set("page", String(page));
   return `/vendor/refunds?${params.toString()}`;
 }
@@ -80,9 +93,15 @@ export default async function VendorRefundsPage({
     vendor?: string;
     status?: string;
     page?: string;
+    q?: string;
   }>;
 }) {
-  const { vendor, status: statusParam, page: pageParam } = await searchParams;
+  const {
+    vendor,
+    status: statusParam,
+    page: pageParam,
+    q: query,
+  } = await searchParams;
   const { supabase, access } = await requireVendorRole(vendor);
   const vendorId = access.vendorId;
 
@@ -94,17 +113,48 @@ export default async function VendorRefundsPage({
         : "open";
   const requestedPage = parsePage(pageParam);
   const range = pageWindow(requestedPage);
+  const search = (query ?? "").trim().slice(0, 80);
+  const searchTerm = search.replace(/[,()"%_\\]/g, " ").replace(/\s+/g, " ").trim();
+
+  // Search matches the order behind the case (reference, recipient, phone),
+  // the same way the orders list searches. A failed search shows no cases
+  // rather than the whole list.
+  let matchingOrderIds: string[] | null = null;
+  let searchFailed = false;
+
+  if (searchTerm) {
+    const { ids, error: matchError } = await searchVendorOrderIds(
+      supabase,
+      vendorId,
+      searchTerm,
+    );
+
+    if (matchError) {
+      searchFailed = true;
+    } else {
+      matchingOrderIds = ids;
+    }
+  }
 
   let listQuery = supabase
     .from("refund_cases")
     .select(
-      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, acknowledged_at, restocked_at, escalation_count, order:orders(public_reference, recipient_name, contact_phone), order_vendor:order_vendors(status, subtotal_minor)",
+      "id, order_id, order_vendor_id, vendor_id, source, status, reason, requested_amount_minor, refund_amount_minor, resolution_note, created_at, resolved_at, return_path, received_at, acknowledged_at, restocked_at, escalation_count, order_vendor:order_vendors(status, subtotal_minor)",
       { count: "exact" },
     )
     .eq("vendor_id", vendorId);
 
   if (filter !== "all") {
     listQuery = listQuery.eq("status", filter);
+  }
+
+  if (matchingOrderIds) {
+    listQuery = listQuery.in(
+      "order_id",
+      matchingOrderIds.length > 0 ? matchingOrderIds : [NO_MATCH_ID],
+    );
+  } else if (searchFailed) {
+    listQuery = listQuery.eq("order_id", NO_MATCH_ID);
   }
 
   const listResult = await listQuery
@@ -116,10 +166,19 @@ export default async function VendorRefundsPage({
   const currentPage = clampPage(requestedPage, total);
 
   if (requestedPage > 1 && currentPage !== requestedPage) {
-    redirect(refundsHref(vendorId, filter, currentPage));
+    redirect(refundsHref(vendorId, filter, currentPage, search));
   }
 
-  const cases = (listResult.data ?? []) as unknown as VendorRefundRow[];
+  const rows = listResult.data ?? [];
+  const orderSummaries = await loadVendorOrderSummaries(
+    supabase,
+    rows.map((row) => row.order_id),
+  );
+  const cases = rows.map((row) => ({
+    ...row,
+    order: orderSummaries.data.get(row.order_id) ?? null,
+  })) as unknown as VendorRefundRow[];
+  const loadFailed = Boolean(listResult.error || orderSummaries.error);
   const pageCount = Math.max(1, Math.ceil(total / DEFAULT_PAGE_SIZE));
 
   return (
@@ -133,7 +192,7 @@ export default async function VendorRefundsPage({
       <section className="mt-8">
         <div className="flex flex-wrap gap-2 border-b border-line pb-5">
           <VendorFilterPill
-            href={refundsHref(vendorId, "all")}
+            href={refundsHref(vendorId, "all", 1, search)}
             active={filter === "all"}
           >
             All
@@ -141,7 +200,7 @@ export default async function VendorRefundsPage({
           {REFUND_CASE_STATUSES.map((status) => (
             <VendorFilterPill
               key={status}
-              href={refundsHref(vendorId, status)}
+              href={refundsHref(vendorId, status, 1, search)}
               active={filter === status}
             >
               {REFUND_CASE_STATUS_LABELS[status]}
@@ -149,24 +208,85 @@ export default async function VendorRefundsPage({
           ))}
         </div>
 
-        {listResult.error ? (
+        <form
+          action="/vendor/refunds"
+          method="get"
+          className="mt-4 flex w-full max-w-xl items-center gap-2"
+        >
+          <input type="hidden" name="vendor" value={vendorId} />
+          {filter !== "open" ? (
+            <input type="hidden" name="status" value={filter} />
+          ) : null}
+          <label htmlFor="refund-search" className="sr-only">
+            Search refunds
+          </label>
+          <input
+            id="refund-search"
+            type="search"
+            name="q"
+            defaultValue={search}
+            maxLength={80}
+            placeholder="Order reference, customer or phone"
+            className="min-w-0 flex-1 rounded-full border border-line-strong bg-paper px-4 py-2.5 text-sm text-ink placeholder:text-ink-mute focus:border-berry focus:outline-none focus:ring-2 focus:ring-berry/20"
+          />
+          <button
+            type="submit"
+            className="shrink-0 rounded-full bg-berry px-4 py-2.5 text-sm font-semibold text-paper transition-colors hover:bg-berry-deep"
+          >
+            Search
+          </button>
+          {search ? (
+            <Link
+              href={refundsHref(vendorId, filter, 1, "")}
+              className="shrink-0 text-sm font-medium text-ink-soft hover:text-berry"
+            >
+              Clear
+            </Link>
+          ) : null}
+        </form>
+
+        {searchFailed ? (
+          <div className="mt-4">
+            <VendorNotice tone="danger" role="alert">
+              Refund search could not be completed. Clear the search to see
+              all cases again.
+            </VendorNotice>
+          </div>
+        ) : null}
+
+        {loadFailed ? (
           <div className="mt-6">
             <VendorNotice tone="danger" role="alert">
-              Refund cases could not be loaded. Refresh the page to try again.
+              Refund cases could not be loaded.
             </VendorNotice>
+            <RefreshButton />
           </div>
         ) : cases.length === 0 ? (
           <div className="mt-6">
             <VendorEmpty
               title={
-                filter === "open"
-                  ? "No refunds need your attention"
-                  : "No refund requests yet"
+                searchTerm
+                  ? "No matching refunds"
+                  : filter === "open"
+                    ? "No refunds need your attention"
+                    : "No refund requests yet"
+              }
+              action={
+                searchTerm ? (
+                  <Link
+                    href={refundsHref(vendorId, filter, 1, "")}
+                    className="text-sm font-medium text-berry hover:text-berry-deep"
+                  >
+                    Clear search
+                  </Link>
+                ) : null
               }
             >
-              {filter === "open"
-                ? "New customer and guest requests on your orders will appear here."
-                : "Choose another status to see more refund cases."}
+              {searchTerm
+                ? "Try the order reference, recipient name, phone number, or a different status."
+                : filter === "open"
+                  ? "New customer and guest requests on your orders will appear here."
+                  : "Choose another status to see more refund cases."}
             </VendorEmpty>
           </div>
         ) : (
@@ -175,6 +295,7 @@ export default async function VendorRefundsPage({
               <p className="text-xs text-ink-mute">
                 {total.toLocaleString("en-US")}{" "}
                 {total === 1 ? "case" : "cases"}
+                {searchTerm ? ` · matching “${search}”` : ""}
               </p>
               <p className="text-xs text-ink-mute">
                 Newest first · page {currentPage} of {pageCount}
@@ -223,9 +344,7 @@ export default async function VendorRefundsPage({
                           </span>
                         </div>
                         <p className="mt-1 text-sm text-ink-soft">
-                          {refundCase.order?.recipient_name
-                            ? `${refundCase.order.recipient_name}`
-                            : null}
+                          {refundCase.order?.recipient_name ?? null}
                           {refundCase.order?.contact_phone
                             ? ` · ${refundCase.order.contact_phone}`
                             : null}
@@ -285,7 +404,7 @@ export default async function VendorRefundsPage({
               page={currentPage}
               total={total}
               pageSize={DEFAULT_PAGE_SIZE}
-              buildHref={(page) => refundsHref(vendorId, filter, page)}
+              buildHref={(page) => refundsHref(vendorId, filter, page, search)}
               label="Refund case pages"
             />
           </>
