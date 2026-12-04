@@ -18,6 +18,10 @@ import { createServiceClient } from "@/lib/supabase/service";
 import { notifyOrderPlaced } from "@/lib/mail";
 import { recordPriceConsentRefusal } from "@/lib/price-consent-refusal";
 import { isGovernorate } from "@/lib/governorates";
+import {
+  checkoutQuotaError,
+  type CheckoutQuotaResult,
+} from "@/lib/checkout-quota";
 import { validateGiftOptions } from "@/lib/gift-options";
 import { demoVendorOrderError } from "@/lib/demo-containment";
 import {
@@ -82,9 +86,7 @@ function requestedProductIds(items: unknown): string[] {
   return [...new Set(ids)];
 }
 
-type QuotaResult = "ok" | "limited" | "unavailable";
-
-async function consumeQuota(): Promise<QuotaResult> {
+async function consumeQuota(): Promise<CheckoutQuotaResult> {
   try {
     const headerStore = await headers();
     const ip = clientIpFromHeaders(
@@ -322,23 +324,9 @@ export async function placeOrder(
     };
   }
 
-  const quota = await consumeQuota();
-  if (quota === "limited") {
-    return {
-      error:
-        "Too many checkout attempts from this connection. Please wait a few minutes and try again.",
-      values,
-      attempt,
-    };
-  }
-
-  if (quota === "unavailable" && !user) {
-    return {
-      error:
-        "Guest checkout is temporarily unavailable. Please try again shortly.",
-      values,
-      attempt,
-    };
+  const quotaError = checkoutQuotaError(await consumeQuota(), Boolean(user));
+  if (quotaError) {
+    return { error: quotaError, values, attempt };
   }
 
   const contactEmail = values.contactEmail || null;
